@@ -1,0 +1,68 @@
+[package]
+name = "shsh-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+arbitrary = { version = "1.5.0", features = ["derive"] }
+libfuzzer-sys = "0.4.13"
+secrecy = "0.10.3"
+shsh-client = { path = "../crates/shsh-client" }
+shsh-core = { path = "../crates/shsh-core" }
+shsh-proto = { path = "../crates/shsh-proto" }
+tempfile = "3.27.0"
+unicode-width = "0.2.3"
+vodozemac = "0.12.0"
+
+# Apart from the workspace, because it needs a nightly compiler.
+[workspace]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "client_frame"
+path = "fuzz_targets/client_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "server_frame"
+path = "fuzz_targets/server_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "envelope"
+path = "fuzz_targets/envelope.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "text_filter"
+path = "fuzz_targets/text_filter.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hostile_contact"
+path = "fuzz_targets/hostile_contact.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hostile_server"
+path = "fuzz_targets/hostile_server.rs"
+test = false
+doc = false
+bench = false
