@@ -31,16 +31,15 @@
       <a href="https://github.com/devMathiuX/shsh">Code</a>
       <a href="../" hreflang="es" lang="es">Español</a>
     </header>
-    <p class="status"><span class="wrap"><strong>In development.</strong> This page describes the first version, which cannot be downloaded yet. Tor and the mailboxes are not in the code yet: today the program connects directly, and the server sees your IP address and who writes to whom. <a href="https://github.com/devMathiuX/shsh/blob/main/docs/PRIVACY_DESIGN.md">See the design</a> (in Spanish)</span></p>
     <div class="wrap opening">
       <div class="window">
         <h1>A chat for two, in a sealed envelope.</h1>
-        <p class="lead">Shsh is an end-to-end encrypted chat that runs entirely in the terminal. The server carries the messages, but it cannot read them. Everything travels over Tor, so it does not see your IP address either.</p>
+        <p class="lead">Shsh is an end-to-end encrypted chat that runs entirely in the terminal. The server carries the messages, but it cannot read them. It connects over Tor, so the server does not see your IP address either.</p>
         <div class="actions">
           <a class="button" href="#instalar">Try Shsh</a>
           <a href="https://github.com/devMathiuX/shsh">Code on GitHub</a>
         </div>
-        <p class="note">For Linux, macOS and Windows. Free and open source. <a href="#limites">No external audit</a> yet.</p>
+        <p class="note">For Linux, macOS and Windows. Free and open source. Coming soon.</p>
       </div>
       <div class="demo" data-src="../assets/demo.en.json">
         <figure>
@@ -90,8 +89,8 @@
     <section>
       <div class="wrap">
         <div class="intro">
-          <h2>The server gets an envelope with no names.</h2>
-          <p>Each message is encrypted on your device and only opened on the other person’s. It goes to a numbered mailbox, and the server is not told whose it is. Write something and see what reaches each of them.</p>
+          <h2>The server will get an envelope with no names.</h2>
+          <p>Each message is encrypted on your device and only opened on the other person’s. In the first version it will go to a numbered mailbox, without telling the server whose it is. Write something and see what reaches each of them.</p>
         </div>
         <div class="post">
           <div class="sheet">
@@ -99,7 +98,7 @@
             <textarea id="message" rows="3" maxlength="60" autocomplete="off" spellcheck="false">see you at eight</textarea>
           </div>
           <div class="envelope tint">
-            <span class="who">What the server sees</span>
+            <span class="who">What the server will see</span>
             <dl>
               <dt>Mailbox</dt><dd>7f3a…</dd>
               <dt>Came over</dt><dd>Tor, without your IP address</dd>
@@ -113,15 +112,15 @@
             <output id="received" for="message" aria-live="off">see you at eight</output>
           </div>
         </div>
-        <p class="fine">This is an illustration: the text is encrypted in this page and is not sent anywhere. In Shsh the encryption is Olm, the double ratchet protocol, through the <code>vodozemac</code> library. The server keeps each message until it is delivered, or for 7 days. It also sees whether it is a deletion order, and can try to <a href="#limites">guess from the timing</a>.</p>
+        <p class="fine">This is an illustration: the text is encrypted in this page and is not sent anywhere. In Shsh the encryption is Olm, the double ratchet protocol, through the <code>vodozemac</code> library. The server keeps each message until it is delivered, or for 7 days. It will also see whether it is a deletion order, and could try to <a href="#limites">guess from the timing</a>.</p>
       </div>
     </section>
 
     <section class="install" id="instalar">
       <div class="wrap">
         <div class="intro">
-          <h2>Try it from the source code.</h2>
-          <p>The first version will come ready to download. Meanwhile, you can build it on Linux, macOS and Windows.</p>
+          <h2>Coming soon, to download.</h2>
+          <p>The first version is coming to Linux, macOS and Windows. Meanwhile, you can build it from source.</p>
         </div>
         <div class="start">
           <div>
@@ -132,7 +131,7 @@ cd shsh
 cargo run --release --locked --package shsh-client</pre>
               <button class="copy" type="button" data-done="Copied" data-failed="Selected: copy it with the keyboard" hidden>Copy commands</button>
             </div>
-            <p class="after">This version does not use Tor yet. To try it without a server of your own, follow the steps in the <a href="https://github.com/devMathiuX/shsh/blob/main/README.en.md#build-from-source">README</a>.</p>
+            <p class="after">Today’s code already uses Tor, but not the mailboxes yet: the server sees who writes to whom. To try it without a server of your own, follow the steps in the <a href="https://github.com/devMathiuX/shsh/blob/main/README.en.md#build-from-source">README</a>.</p>
           </div>
           <div>
             <h3>Then, inside Shsh</h3>
@@ -185,8 +184,7 @@ cargo run --release --locked --package shsh-client</pre>
       <div class="wrap">
         <h2>Before you use it, keep this in mind.</h2>
         <ul>
-          <li><h3>Nobody external has audited it.</h3><p>It is not suitable for high-risk communications.</p></li>
-          <li><h3>The server can guess who talks to whom.</h3><p>It is not told, but it sees which accounts exist, when they sign in, which account received a contact request and when each mailbox is used. With few users, the timing can be enough to work it out.</p></li>
+          <li><h3>The server could guess who talks to whom.</h3><p>The first version will not tell it, but the server will see which accounts exist, when they sign in, which account received a contact request and when each mailbox is used. With few users, the timing can be enough to work it out.</p></li>
           <li><h3>Your internet provider sees that you use Tor.</h3><p>It does not see which Shsh server you connect to. On a network that blocks Tor, Shsh does not work.</p></li>
           <li><h3>Remote deletion is not guaranteed.</h3><p>A modified program can ignore it, and it does not reach screenshots, copies or backups.</p></li>
           <li><h3>An infected device can read everything.</h3><p>Encryption protects the route and the saved files, not a computer that is already compromised.</p></li>
