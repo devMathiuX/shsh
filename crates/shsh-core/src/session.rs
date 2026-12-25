@@ -1,0 +1,111 @@
+//! Olm sessions.
+
+use serde::{Deserialize, Serialize};
+use shsh_proto::IdentityKeys;
+use vodozemac::{
+    Curve25519PublicKey,
+    olm::{Account, OlmMessage, PreKeyMessage, Session, SessionConfig, SessionPickle},
+};
+use zeroize::Zeroizing;
+
+use crate::{Error, Result, identity::VerifiedKey};
+
+/// `vodozemac` rejects gaps over 2000 messages, so a chain must never get that long.
+const MAX_CONTENT_CHAIN_INDEX: u64 = 1000;
+
+/// A session loaded from the database and what is needed to choose the one to send with.
+///
+/// It is a copy: nothing changes until it is stored again.
+pub struct StoredSession {
+    pub session: Session,
+    created: u64,
+    last_received: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Record {
+    pickle: SessionPickle,
+    created: u64,
+    last_received: u64,
+}
+
+impl StoredSession {
+    /// `clock` is a counter per contact that only grows.
+    pub fn new(session: Session, clock: u64) -> Self {
+        Self {
+            session,
+            created: clock,
+            last_received: 0,
+        }
+    }
+
+    pub fn mark_received(&mut self, clock: u64) {
+        self.last_received = clock;
+    }
+
+    /// The session with the highest value is the one to send with.
+    pub fn priority(&self) -> (u64, u64) {
+        (self.last_received, self.created)
+    }
+
+    pub fn to_bytes(&self) -> Result<Zeroizing<Vec<u8>>> {
+        let record = Record {
+            pickle: self.session.pickle(),
+            created: self.created,
+            last_received: self.last_received,
+        };
+        // Olm states need a self-describing format, which `postcard` is not.
+        serde_json::to_vec(&record)
+            .map(Zeroizing::new)
+            .map_err(|_| Error::Encryption)
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        let record: Record = serde_json::from_slice(bytes).map_err(|_| Error::CorruptDatabase)?;
+        Ok(Self {
+            session: Session::from_pickle(record.pickle),
+            created: record.created,
+            last_received: record.last_received,
+        })
+    }
+}
+
+pub fn start(account: &Account, recipient: &VerifiedKey) -> Result<Session> {
+    account
+        .create_outbound_session(
+            SessionConfig::version_1(),
+            Curve25519PublicKey::from_bytes(recipient.owner.curve25519),
+            recipient.key,
+        )
+        .map_err(|_| Error::InvalidKey)
+}
+
+/// Creates the receiving side of a session and decrypts its first message.
+///
+/// Returns `None` if the message was not written by `sender` for this account.
+pub fn accept(
+    account: &mut Account,
+    sender: &IdentityKeys,
+    message: &PreKeyMessage,
+) -> Option<(Session, Zeroizing<Vec<u8>>)> {
+    account
+        .create_inbound_session(
+            SessionConfig::version_1(),
+            Curve25519PublicKey::from_bytes(sender.curve25519),
+            message,
+        )
+        .ok()
+        .map(|created| (created.session, Zeroizing::new(created.plaintext)))
+}
+
+pub fn encrypt(session: &mut Session, padded: &[u8]) -> Result<OlmMessage> {
+    let message = session.encrypt(padded).map_err(|_| Error::Encryption)?;
+    let chain_index = match &message {
+        OlmMessage::Normal(message) => message.chain_index(),
+        OlmMessage::PreKey(message) => message.message().chain_index(),
+    };
+    if chain_index >= MAX_CONTENT_CHAIN_INDEX {
+        return Err(Error::SendWindowFull);
+    }
+    Ok(message)
+}

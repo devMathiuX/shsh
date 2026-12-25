@@ -13,3 +13,26 @@ edition = "2024"
 license = "MIT"
 repository = "https://github.com/devMathiuX/shsh"
 publish = false
+
+[workspace.dependencies]
+shsh-proto = { path = "crates/shsh-proto" }
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "zeroize"] }
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc", "zeroize"] }
+getrandom = "0.4.4"
+postcard = { version = "1.2.0", default-features = false, features = ["alloc"] }
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
+secrecy = "0.10.3"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.3"
+tempfile = "3.27.0"
+thiserror = "2.0.24"
+vodozemac = "0.12.0"
+zeroize = { version = "1.9.2", features = ["derive"] }
+
+# Argon2 with the real parameters is too slow without optimizations.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
