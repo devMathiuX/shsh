@@ -19,19 +19,20 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
+      fail-fast: false
       matrix:
         include:
           # An old image, so that the program also runs on older distributions.
-          - { name: linux-x86_64, os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
-          - { name: macos-aarch64, os: macos-latest, target: aarch64-apple-darwin }
-          - { name: macos-x86_64, os: macos-latest, target: x86_64-apple-darwin }
-          - { name: windows-x86_64, os: windows-latest, target: x86_64-pc-windows-msvc }
+          - { name: linux, os: ubuntu-22.04, targets: x86_64-unknown-linux-gnu }
+          # One job for both, because GitHub often has no second Mac free.
+          - { name: macos, os: macos-latest, targets: aarch64-apple-darwin x86_64-apple-darwin }
+          - { name: windows, os: windows-latest, targets: x86_64-pc-windows-msvc }
     defaults:
       run:
         shell: bash
     env:
       NAME: ${{ matrix.name }}
-      TARGET: ${{ matrix.target }}
+      TARGETS: ${{ matrix.targets }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,36 +40,48 @@ jobs:
       - name: Install Rust
         run: |
           rustup toolchain install
-          rustup target add "$TARGET"
+          rustup target add $TARGETS
       - name: Check that the tag is the version of the program
         if: github.ref_type == 'tag'
         run: |
           version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           test "$GITHUB_REF_NAME" = "v$version"
       - name: Build
-        run: cargo build --release --locked --target "$TARGET" --package shsh-client --package shsh-server
+        run: |
+          for target in $TARGETS; do
+            cargo build --release --locked --target "$target" --package shsh-client --package shsh-server
+          done
       - name: Pack
         run: |
           mkdir dist
-          cp LICENSE README.md README.en.md "target/$TARGET/release/"
-          cd "target/$TARGET/release"
-          if [ "$RUNNER_OS" = Windows ]; then
-            7z a "$GITHUB_WORKSPACE/dist/shsh-$NAME.zip" shsh.exe LICENSE README.md README.en.md
-            7z a "$GITHUB_WORKSPACE/dist/shsh-server-$NAME.zip" shsh-server.exe LICENSE
-          else
-            tar -czf "$GITHUB_WORKSPACE/dist/shsh-$NAME.tar.gz" shsh LICENSE README.md README.en.md
-            tar -czf "$GITHUB_WORKSPACE/dist/shsh-server-$NAME.tar.gz" shsh-server LICENSE
-          fi
+          for target in $TARGETS; do
+            system="$NAME-${target%%-*}"
+            cp LICENSE README.md README.en.md "target/$target/release/"
+            pushd "target/$target/release"
+            if [ "$RUNNER_OS" = Windows ]; then
+              7z a "$GITHUB_WORKSPACE/dist/shsh-$system.zip" shsh.exe LICENSE README.md README.en.md
+              7z a "$GITHUB_WORKSPACE/dist/shsh-server-$system.zip" shsh-server.exe LICENSE
+            else
+              tar -czf "$GITHUB_WORKSPACE/dist/shsh-$system.tar.gz" shsh LICENSE README.md README.en.md
+              tar -czf "$GITHUB_WORKSPACE/dist/shsh-server-$system.tar.gz" shsh-server LICENSE
+            fi
+            popd
+          done
+          ls dist
       - name: Open what was packed
         run: |
-          mkdir opened
-          cd opened
-          if [ "$RUNNER_OS" = Windows ]; then
-            7z x "$GITHUB_WORKSPACE/dist/shsh-$NAME.zip"
-          else
-            tar -xzf "$GITHUB_WORKSPACE/dist/shsh-$NAME.tar.gz"
-          fi
-          ./shsh --version
+          for target in $TARGETS; do
+            system="$NAME-${target%%-*}"
+            mkdir "opened-$system"
+            pushd "opened-$system"
+            if [ "$RUNNER_OS" = Windows ]; then
+              7z x "$GITHUB_WORKSPACE/dist/shsh-$system.zip"
+            else
+              tar -xzf "$GITHUB_WORKSPACE/dist/shsh-$system.tar.gz"
+            fi
+            ./shsh --version
+            popd
+          done
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: ${{ matrix.name }}
@@ -77,7 +90,9 @@ jobs:
 
   publish:
     needs: build
-    if: github.ref_type == 'tag'
+    # Linux and Windows do not wait for a Mac. Running the Mac job again
+    # publishes its files, and replaces the sums with the complete list.
+    if: ${{ always() && github.ref_type == 'tag' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -92,18 +107,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd dist
+          test -f shsh-linux-x86_64.tar.gz
+          test -f shsh-windows-x86_64.zip
           sha256sum shsh-* > SHA256SUMS
           cat SHA256SUMS
           # The release already exists when the tag was created from its page.
           gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" ||
             gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
               --verify-tag --generate-notes
-          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" ./*
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber ./*
 
   # Follows the installation steps of the README with the published files.
   install:
     name: install on ${{ matrix.system }}
     needs: publish
+    if: ${{ always() && needs.publish.result == 'success' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     strategy:
