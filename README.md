@@ -1,10 +1,12 @@
 # Shsh
 
-Chat de a dos con cifrado de extremo a extremo, que funciona por completo en la terminal. Para Linux, macOS y Windows.
+**Una charla de a dos, en sobre cerrado.**
 
-[Read this in English](README.en.md)
+Shsh es un chat para dos personas con cifrado de extremo a extremo, que funciona por completo en la terminal. El servidor lleva los mensajes, pero no puede leerlos. Para Linux, macOS y Windows.
 
-![Dos personas chatean con Shsh, y una borra un mensaje para ambas](docs/images/demo.gif)
+[Página web](https://devmathiux.github.io/shsh/) · [Instalar](#instalar) · [Primer mensaje](#enviar-el-primer-mensaje) · [Comandos](#comandos) · [Límites](#límites-de-seguridad) · [Read this in English](README.en.md)
+
+![Ana y Beto chatean con Shsh, y Ana borra un mensaje para ambos](docs/images/demo.es.gif)
 
 > [!WARNING]
 > **Antes de usarlo, tené en cuenta que:**
@@ -14,6 +16,15 @@ Chat de a dos con cifrado de extremo a extremo, que funciona por completo en la 
 > - El borrado en el equipo de la otra persona no está garantizado.
 > - Un equipo infectado puede leer todo.
 > - Sin la contraseña no hay forma de recuperar los datos.
+
+## Qué podés hacer
+
+- **Escribirle a alguien aunque no esté conectado.** El mensaje cifrado espera en el servidor hasta 7 días.
+- **Borrar para los dos** un mensaje, un chat o todo, o hacer que los mensajes venzan solos.
+- **Chatear sin guardar nada en el disco**, con el modo temporal.
+- **Comprobar con quién hablás**, comparando un código de 60 dígitos.
+- **Bloquear la aplicación** con tu contraseña. También se bloquea sola a los 5 minutos sin uso.
+- **Usarla en español o en inglés.**
 
 ## Qué necesitás
 
@@ -31,9 +42,9 @@ Para equipos x86-64 con una distribución de 2022 o posterior.
 ```sh
 curl -LO https://github.com/devMathiuX/shsh/releases/latest/download/shsh-linux-x86_64.tar.gz
 curl -LO https://github.com/devMathiuX/shsh/releases/latest/download/SHA256SUMS
-sha256sum --check --ignore-missing SHA256SUMS
-tar -xzf shsh-linux-x86_64.tar.gz
-./shsh
+sha256sum --check --ignore-missing SHA256SUMS &&
+  tar -xzf shsh-linux-x86_64.tar.gz &&
+  ./shsh
 ```
 
 ### macOS
@@ -43,9 +54,9 @@ Para equipos con chip de Apple. Si el tuyo tiene un procesador Intel, cambiá `a
 ```sh
 curl -LO https://github.com/devMathiuX/shsh/releases/latest/download/shsh-macos-aarch64.tar.gz
 curl -LO https://github.com/devMathiuX/shsh/releases/latest/download/SHA256SUMS
-shasum -a 256 --check --ignore-missing SHA256SUMS
-tar -xzf shsh-macos-aarch64.tar.gz
-./shsh
+shasum -a 256 --check --ignore-missing SHA256SUMS &&
+  tar -xzf shsh-macos-aarch64.tar.gz &&
+  ./shsh
 ```
 
 ### Windows
@@ -55,17 +66,16 @@ En PowerShell:
 ```powershell
 Invoke-WebRequest https://github.com/devMathiuX/shsh/releases/latest/download/shsh-windows-x86_64.zip -OutFile shsh-windows-x86_64.zip
 Invoke-WebRequest https://github.com/devMathiuX/shsh/releases/latest/download/SHA256SUMS -OutFile SHA256SUMS
-(Get-FileHash shsh-windows-x86_64.zip).Hash.ToLower()
-Select-String windows SHA256SUMS
-Expand-Archive shsh-windows-x86_64.zip -DestinationPath .
-.\shsh.exe
+$sum = (Select-String ' shsh-windows' SHA256SUMS).Line.Split(' ')[0]
+if ((Get-FileHash shsh-windows-x86_64.zip).Hash -eq $sum) {
+  Expand-Archive shsh-windows-x86_64.zip -DestinationPath .
+  .\shsh.exe
+} else { 'La suma no coincide. No abras el programa y descargalo de nuevo.' }
 ```
-
-Los dos códigos largos que aparecen tienen que ser iguales.
 
 ### La suma SHA-256
 
-En Linux y macOS tiene que decir `OK`. **Si dice otra cosa, o si en Windows los códigos no coinciden, no abras el programa** y volvé a descargarlo.
+Los comandos comparan la descarga con la suma publicada y abren el programa solo si coinciden. **Si aparece un error de la suma, no abras el programa** y volvé a descargarlo.
 
 La suma detecta una descarga dañada. No prueba quién hizo el programa, porque está en la misma página. Los programas no están firmados: si los bajás con el navegador, macOS y Windows pueden mostrar una advertencia.
 
@@ -79,6 +89,24 @@ La suma detecta una descarga dañada. No prueba quién hizo el programa, porque 
 6. Escriban los dos `/verificar` y comparen el código por otro medio, como una llamada. Si es igual, aprieten `C`. Así comprueban que el servidor no entregó claves falsas.
 
 Junto a tus mensajes, `✓` significa que el servidor lo tiene y `✓✓` que llegó al otro equipo.
+
+## Dudas frecuentes
+
+**¿Cómo lo abro de nuevo?** Desde la misma carpeta, con `./shsh`, o `.\shsh.exe` en Windows. Te pide solo la contraseña.
+
+**No se conecta.** Revisá el nombre del servidor con quien lo administra. Los mensajes que escribas mientras tanto se envían cuando vuelva la conexión.
+
+**¿Dónde quedan mis datos?** Cifrados, en una carpeta de tu usuario:
+
+| Sistema | Carpeta |
+|---|---|
+| Linux | `~/.local/share/shsh` |
+| macOS | `~/Library/Application Support/shsh` |
+| Windows | `%LOCALAPPDATA%\shsh\data` |
+
+**¿Cómo lo actualizo?** Cerralo y repetí los pasos de instalación en la misma carpeta. En Windows, borrá antes `shsh.exe`. Tus datos están aparte y no se tocan.
+
+**¿Cómo lo desinstalo?** Usá `/eliminar-cuenta`, que borra la cuenta y los datos, y después borrá el programa. Tu nombre de usuario no se puede volver a usar.
 
 ## Comandos
 

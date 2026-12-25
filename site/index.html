@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Shsh: un chat cifrado para dos, en la terminal</title>
+  <meta name="description" content="Chat de a dos con cifrado de extremo a extremo, que funciona por completo en la terminal. Para Linux, macOS y Windows.">
+  <meta name="theme-color" content="#2746a6">
+  <link rel="canonical" href="https://devmathiux.github.io/shsh/">
+  <link rel="alternate" hreflang="es" href="https://devmathiux.github.io/shsh/">
+  <link rel="alternate" hreflang="en" href="https://devmathiux.github.io/shsh/en/">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Shsh: un chat cifrado para dos, en la terminal">
+  <meta property="og:description" content="Chat de a dos con cifrado de extremo a extremo, que funciona por completo en la terminal. Para Linux, macOS y Windows.">
+  <meta property="og:url" content="https://devmathiux.github.io/shsh/">
+  <meta property="og:image" content="https://devmathiux.github.io/shsh/assets/share.es.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+  <link rel="preload" href="assets/familjen-grotesk.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="assets/style.css">
+  <script src="assets/page.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Ir al contenido</a>
+  <div class="top tint on-blue">
+    <header class="bar">
+      <a class="brand" href="./">shsh</a>
+      <a href="#instalar">Instalar</a>
+      <a href="#verificar">Verificar</a>
+      <a href="#limites">Límites</a>
+      <a href="https://github.com/devMathiuX/shsh">Código</a>
+      <a href="en/" hreflang="en" lang="en">English</a>
+    </header>
+    <div class="wrap opening">
+      <div class="window">
+        <h1>Una charla de a dos, en sobre cerrado.</h1>
+        <p class="lead">Shsh es un chat cifrado de extremo a extremo que funciona por completo en la terminal. El servidor lleva los mensajes, pero no puede leerlos.</p>
+        <div class="actions">
+          <a class="button" href="#instalar">Instalar Shsh</a>
+          <a href="https://github.com/devMathiuX/shsh">Código en GitHub</a>
+        </div>
+        <p class="note">Para Linux, macOS y Windows. Gratis y de código abierto. Es un proyecto educativo, <a href="#limites">sin auditoría externa</a>.</p>
+      </div>
+      <div class="demo" data-src="assets/demo.es.json">
+        <figure>
+          <figcaption>La terminal de Ana</figcaption>
+          <div class="term" role="img" aria-label="Grabación de la terminal de Ana: se agregan, se escriben y Ana borra un mensaje para ambos."><span><span class="d">╭</span><b class="c b"> shsh </b><span class="d">───────────────────────</span><span class="g"> ● conectado </span><span class="d">╮</span>
+</span><span><span class="d">│</span> <b class="b">beto</b>  <span class="d">sin verificar</span>                      <span class="d">│</span>
+</span><span><span class="d">│</span>                                          <span class="d">│</span>
+</span><span><span class="d">│</span>                                          <span class="d">│</span>
+</span><span><span class="d">│</span>                                          <span class="d">│</span>
+</span><span><span class="d">│</span>                                          <span class="d">│</span>
+</span><span><span class="d">│</span>                                          <span class="d">│</span>
+</span><span><span class="d">│</span> <span class="d">— 2026-12-25</span>                             <span class="d">│</span>
+</span><span><span class="d">│</span> <span class="d">1 11:58 </span><span class="g">✓✓ </span><b class="c b">vos</b>   hola! probamos shsh?    <span class="d">│</span>
+</span><span><span class="d">│</span> <span class="d">2 11:58 </span>   <b class="g b">beto</b>  dale, te leo bien       <span class="d">│</span>
+</span><span><span class="d">│</span> <span class="d">4 11:58 </span><span class="g">✓✓ </span><b class="c b">vos</b>   listo, lo borré         <span class="d">│</span>
+</span><span><span class="d">│</span> <span class="d">5 11:58 </span>   <b class="g b">beto</b>  sí, acá tampoco está    <span class="d">│</span>
+</span><span><span class="d">│──────────────────────────────────────────│</span>
+</span><span><span class="d">│</span> <b class="b">&gt; </b><span class="d">escribí un mensaje o / para comandos  </span> <span class="d">│</span>
+</span><span><span class="d">╰──────────────────────────────────────────╯</span>
+</span></div>
+        </figure>
+        <figure>
+          <figcaption>La terminal de Beto</figcaption>
+          <div class="term" role="img" aria-label="Grabación de la terminal de Beto: se agregan, se escriben y Ana borra un mensaje para ambos."><span><span class="d">╭</span><b class="c b"> shsh </b><span class="d">───────────────────────</span><span class="g"> ● conectado </span><span class="d">╮</span>
+</span><span><span class="d">│</span> <b class="b">ana</b>  <span class="d">sin verificar</span>                       <span class="d">│</span>
+</span><span><span class="d">│</span>                                          <span class="d">│</span>
+</span><span><span class="d">│</span>                                          <span class="d">│</span>
+</span><span><span class="d">│</span>                                          <span class="d">│</span>
+</span><span><span class="d">│</span>                                          <span class="d">│</span>
+</span><span><span class="d">│</span>                                          <span class="d">│</span>
+</span><span><span class="d">│</span> <span class="d">— 2026-12-25</span>                             <span class="d">│</span>
+</span><span><span class="d">│</span> <span class="d">1 11:58 </span>   <b class="g b">ana</b>  hola! probamos shsh?     <span class="d">│</span>
+</span><span><span class="d">│</span> <span class="d">2 11:58 </span><span class="g">✓✓ </span><b class="c b">vos</b>  dale, te leo bien        <span class="d">│</span>
+</span><span><span class="d">│</span> <span class="d">4 11:58 </span>   <b class="g b">ana</b>  listo, lo borré          <span class="d">│</span>
+</span><span><span class="d">│</span> <span class="d">5 11:58 </span><span class="g">✓✓ </span><b class="c b">vos</b>  sí, acá tampoco está     <span class="d">│</span>
+</span><span><span class="d">│──────────────────────────────────────────│</span>
+</span><span><span class="d">│</span> <b class="b">&gt; </b><span class="d">escribí un mensaje o / para comandos  </span> <span class="d">│</span>
+</span><span><span class="d">╰──────────────────────────────────────────╯</span>
+</span></div>
+        </figure>
+        <button class="replay" type="button" data-pause="Pausar" data-resume="Seguir" data-again="Ver de nuevo" hidden>Pausar</button>
+      </div>
+    </div>
+  </div>
+
+  <main id="main">
+    <section>
+      <div class="wrap">
+        <div class="intro">
+          <h2>El servidor ve el sobre, no la carta.</h2>
+          <p>Cada mensaje se cifra en tu equipo y se abre recién en el de la otra persona. Escribí algo y mirá qué le llega a cada uno.</p>
+        </div>
+        <div class="post">
+          <div class="sheet">
+            <label for="message">Escribe Ana</label>
+            <textarea id="message" rows="3" maxlength="60" autocomplete="off" spellcheck="false">nos vemos a las ocho</textarea>
+          </div>
+          <div class="envelope tint">
+            <span class="who">Lo que ve el servidor</span>
+            <dl>
+              <dt>De</dt><dd>ana</dd>
+              <dt>Para</dt><dd>beto</dd>
+              <dt>Hora</dt><dd>11:58</dd>
+              <dt>Tamaño</dt><dd>siempre el mismo en mensajes cortos</dd>
+              <dt>Contenido</dt><dd class="cipher">OLTmUuRNp/I3DZ4mDicTZVCko6bQf1wMMy+LEiQIP9IrkC+JEegYGPjJnV1dmDGVdQTZDpRd4uj1TueBzHX2NthQmQlaowAWWmcDb5tUDWuPC+IRJBecPdn3OBfObhGNJkqtbLbdIQ+vlKzTz5LBkCN8sR9dEIzyWTAmOTizcKG1dp+g8Ug/lakNnfLxMNYPzwS9k/UK5pUU2oxlnOKxDMza6/mQ0Zg4sNfsCz6XgY7LlsTbrb4XIpbVI0pCskxrpObtJOxjaorAoSceWGYnkjiq+E5YBW2PL6jt0JS6l66LFUQu4tthGpG/45RpczqSR9WPo8VQGDADclVf0jXxGCn7OIwi5Ey2N/ASEMNwepA=</dd>
+            </dl>
+          </div>
+          <div class="sheet">
+            <span class="who">Lee Beto</span>
+            <output id="received" for="message" aria-live="off">nos vemos a las ocho</output>
+          </div>
+        </div>
+        <p class="fine">Es una ilustración: el texto se cifra en esta página y no se envía a ningún lado. En Shsh cifra Olm, el protocolo de doble trinquete, con la biblioteca <code>vodozemac</code>. El servidor guarda cada mensaje hasta que se entrega, o 7 días.</p>
+      </div>
+    </section>
+
+    <section class="install" id="instalar">
+      <div class="wrap">
+        <div class="intro">
+          <h2>Instalar y mandar el primer mensaje.</h2>
+          <p>Copiá los comandos en tu terminal. Descargan el programa, comprueban que haya llegado entero y lo abren.</p>
+        </div>
+        <div class="start">
+          <div>
+            <div class="tabs" role="tablist" aria-label="Sistema operativo" hidden>
+              <button role="tab" id="tab-0" aria-controls="os-0" aria-selected="true">Linux</button>
+              <button role="tab" id="tab-1" aria-controls="os-1" aria-selected="false">macOS</button>
+              <button role="tab" id="tab-2" aria-controls="os-2" aria-selected="false">Windows</button>
+            </div>
+            <div class="panel" role="tabpanel" id="os-0" aria-labelledby="tab-0">
+              <p>Para equipos x86-64 con una distribución de 2022 o posterior.</p>
+              <pre>curl -LO https://github.com/devMathiuX/shsh/releases/latest/download/shsh-linux-x86_64.tar.gz
+curl -LO https://github.com/devMathiuX/shsh/releases/latest/download/SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS &amp;&amp;
+  tar -xzf shsh-linux-x86_64.tar.gz &amp;&amp;
+  ./shsh</pre>
+              <button class="copy" type="button" data-done="Copiado" data-failed="Seleccionado: copialo con el teclado" hidden>Copiar comandos</button>
+            </div>
+            <div class="panel" role="tabpanel" id="os-1" aria-labelledby="tab-1">
+              <p>Para equipos con chip de Apple. Si el tuyo tiene un procesador Intel, cambiá <code>aarch64</code> por <code>x86_64</code>.</p>
+              <pre>curl -LO https://github.com/devMathiuX/shsh/releases/latest/download/shsh-macos-aarch64.tar.gz
+curl -LO https://github.com/devMathiuX/shsh/releases/latest/download/SHA256SUMS
+shasum -a 256 --check --ignore-missing SHA256SUMS &amp;&amp;
+  tar -xzf shsh-macos-aarch64.tar.gz &amp;&amp;
+  ./shsh</pre>
+              <button class="copy" type="button" data-done="Copiado" data-failed="Seleccionado: copialo con el teclado" hidden>Copiar comandos</button>
+            </div>
+            <div class="panel" role="tabpanel" id="os-2" aria-labelledby="tab-2">
+              <p>En PowerShell, para Windows de 64 bits.</p>
+              <pre>Invoke-WebRequest https://github.com/devMathiuX/shsh/releases/latest/download/shsh-windows-x86_64.zip -OutFile shsh-windows-x86_64.zip
+Invoke-WebRequest https://github.com/devMathiuX/shsh/releases/latest/download/SHA256SUMS -OutFile SHA256SUMS
+$sum = (Select-String ' shsh-windows' SHA256SUMS).Line.Split(' ')[0]
+if ((Get-FileHash shsh-windows-x86_64.zip).Hash -eq $sum) {
+  Expand-Archive shsh-windows-x86_64.zip -DestinationPath .
+  .\shsh.exe
+} else { 'La suma no coincide. No abras el programa y descargalo de nuevo.' }</pre>
+              <button class="copy" type="button" data-done="Copiado" data-failed="Seleccionado: copialo con el teclado" hidden>Copiar comandos</button>
+            </div>
+            <p class="after">Los programas no están firmados. Si los bajás con el navegador, tu sistema puede mostrar una advertencia. También están en la <a href="https://github.com/devMathiuX/shsh/releases/latest">página de versiones</a>.</p>
+          </div>
+          <div>
+            <h3>Después, dentro de Shsh</h3>
+            <ol class="steps">
+              <li><span>Elegí el idioma y escribí el nombre del servidor. Las dos personas tienen que usar el mismo.</span></li>
+              <li><span>Elegí un usuario y una contraseña. Guardala bien: no se puede recuperar.</span></li>
+              <li><span>Escribí <code>/agregar</code> y el nombre de la otra persona.</span></li>
+              <li><span>Cuando acepte, abrí el chat con <kbd>Enter</kbd> y escribile.</span></li>
+            </ol>
+            <p class="after">¿No tienen un servidor? Pueden <a href="https://github.com/devMathiuX/shsh/blob/main/docs/DEPLOY.md">levantar el suyo</a> con Docker y un dominio.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="verify on-blue" id="verificar">
+      <div class="wrap">
+        <div>
+          <h2>Comparen el código una vez.</h2>
+          <p>Escriban los dos <code>/verificar</code> y lean los números por teléfono o en persona. Si coinciden, nadie se metió en el medio.</p>
+          <p>Sin ese paso, un servidor malicioso podría hacerse pasar por la otra persona en el primer contacto. Si más adelante la clave cambia, Shsh frena los envíos y te avisa.</p>
+        </div>
+        <div>
+          <div class="code">
+            <span>04867</span> <span>25871</span> <span>59621</span> <span>61465</span> <span>42907</span> <span>92816</span> <span>97280</span> <span>37754</span> <span>83778</span> <span>01009</span> <span>15398</span> <span>22735</span>
+          </div>
+          <p class="example">Un código de ejemplo. El de ustedes va a ser otro.</p>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <div class="wrap">
+        <div class="intro">
+          <h2>Lo que se dice se puede borrar.</h2>
+          <p>Los borrados se aplican en tu equipo y se le piden al de la otra persona. Shsh te muestra cuando lo confirma.</p>
+        </div>
+        <dl class="commands">
+          <div><dt>/borrar 3</dt><dd>Borra el mensaje 3 para ambos, sea de quien sea.</dd></div>
+          <div><dt>/autoborrar 10m</dt><dd>Los mensajes nuevos se borran a los 10 minutos.</dd></div>
+          <div><dt>/temporal</dt><dd>Lo nuevo no se guarda en ningún equipo y se pierde al cerrar.</dd></div>
+          <div><dt>/vaciar</dt><dd>Borra el chat entero para ambos.</dd></div>
+          <div><dt>/bloquear</dt><dd>Oculta todo hasta que escribas la contraseña. También pasa solo, tras 5 minutos sin uso.</dd></div>
+        </dl>
+        <p class="fine">Todos funcionan en español y en inglés. Dentro de Shsh, <code>/</code> abre el menú; la <a href="https://github.com/devMathiuX/shsh#comandos">lista completa</a> está en el README.</p>
+      </div>
+    </section>
+
+    <section class="limits on-blue" id="limites">
+      <div class="wrap">
+        <h2>Antes de usarlo, tené en cuenta esto.</h2>
+        <ul>
+          <li><h3>Nadie externo lo auditó.</h3><p>Es un proyecto educativo. No es apto para comunicaciones de alto riesgo.</p></li>
+          <li><h3>El servidor ve quién habla con quién.</h3><p>No lee los mensajes, pero sí ve direcciones IP, usuarios y horarios.</p></li>
+          <li><h3>El borrado remoto no está garantizado.</h3><p>Un programa modificado puede ignorarlo, y no alcanza a capturas, copias ni backups.</p></li>
+          <li><h3>Un equipo infectado puede leer todo.</h3><p>El cifrado protege el camino y los archivos guardados, no una computadora ya comprometida.</p></li>
+          <li><h3>Sin la contraseña no hay vuelta atrás.</h3><p>No hay recuperación, copias de respaldo ni varios dispositivos por cuenta.</p></li>
+        </ul>
+        <p>El detalle está en el <a href="https://github.com/devMathiuX/shsh/blob/main/docs/THREAT_MODEL.md">modelo de amenazas</a> y en la <a href="https://github.com/devMathiuX/shsh/blob/main/docs/SECURITY_REVIEW.md">revisión de seguridad</a>.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="on-blue">
+    <div class="wrap">
+      <span>Shsh, licencia MIT</span>
+      <a href="https://github.com/devMathiuX/shsh">Código en GitHub</a>
+      <a href="https://github.com/devMathiuX/shsh/blob/main/docs/PROTOCOL.md">Protocolo</a>
+      <a href="https://github.com/devMathiuX/shsh/blob/main/SECURITY.md">Reportar una falla</a>
+    </div>
+  </footer>
+</body>
+</html>
