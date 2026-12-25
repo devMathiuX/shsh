@@ -1,7 +1,14 @@
 //! People who use the application with a real server.
 #![allow(dead_code, reason = "each test file uses a different part")]
 
-use std::time::Duration;
+use std::{
+    net::TcpListener,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{Terminal, backend::TestBackend};
@@ -9,37 +16,89 @@ use shsh_client::{app::App, files::Files};
 use shsh_server::{
     Server,
     clock::Clock,
-    config::{Config, Limits},
+    config::{Config, Limits, Rate},
 };
 use tempfile::TempDir;
-use tokio::{net::TcpListener, time::timeout};
+use tokio::{
+    runtime::Runtime,
+    time::{sleep, timeout},
+};
 
 pub const PASSWORD: &str = "una clave de prueba";
 const PATIENCE: Duration = Duration::from_secs(20);
 
 pub struct TestServer {
     pub name: String,
-    _folder: TempDir,
+    folder: TempDir,
+    /// It has its own threads, so that stopping it leaves nothing behind.
+    runtime: Option<Runtime>,
 }
 
 impl TestServer {
     pub async fn start() -> Self {
-        let folder = tempfile::tempdir().unwrap();
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let name = listener.local_addr().unwrap().to_string();
+        let mut server = Self {
+            name: String::new(),
+            folder: tempfile::tempdir().unwrap(),
+            runtime: None,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        server.name = listener.local_addr().unwrap().to_string();
+        server.run(listener);
+        server
+    }
+
+    /// Cuts every connection, as if the machine had been turned off.
+    pub fn stop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
+
+    /// Starts again with the same name and data.
+    pub async fn start_again(&mut self) {
+        let bind = async {
+            loop {
+                match TcpListener::bind(&self.name) {
+                    Ok(listener) => break listener,
+                    Err(_) => sleep(Duration::from_millis(50)).await,
+                }
+            }
+        };
+        let listener = timeout(PATIENCE, bind).await.unwrap();
+        self.run(listener);
+    }
+
+    fn run(&mut self, listener: TcpListener) {
+        // These tests connect far more often than people do.
+        let plenty = Rate {
+            burst: 10_000,
+            period_secs: 1,
+        };
         let config = Config {
-            server_name: name.parse().unwrap(),
-            database: folder.path().join("server.db"),
-            secret_file: folder.path().join("names.key"),
+            server_name: self.name.parse().unwrap(),
+            database: self.folder.path().join("server.db"),
+            secret_file: self.folder.path().join("names.key"),
             trusted_proxies: Vec::new(),
-            limits: Limits::default(),
+            limits: Limits {
+                connections_per_ip: plenty,
+                messages_per_account: plenty,
+                ..Limits::default()
+            },
         };
         let server = Server::new(config, Clock::System).unwrap();
-        tokio::spawn(server.run(listener, std::future::pending()));
-        Self {
-            name,
-            _folder: folder,
-        }
+        listener.set_nonblocking(true).unwrap();
+        let runtime = Runtime::new().unwrap();
+        runtime.spawn(async move {
+            let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+            server.run(listener, std::future::pending()).await
+        });
+        self.runtime = Some(runtime);
+    }
+}
+
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -47,15 +106,19 @@ pub struct Person {
     pub app: App,
     pub terminal: Terminal<TestBackend>,
     pub folder: TempDir,
+    /// How far the clock of this person is ahead.
+    ahead_ms: Arc<AtomicU64>,
 }
 
 impl Person {
     pub fn new(width: u16, height: u16) -> Self {
         let folder = tempfile::tempdir().unwrap();
+        let ahead_ms = Arc::default();
         Self {
-            app: open(&folder),
+            app: open(&folder, &ahead_ms),
             terminal: Terminal::new(TestBackend::new(width, height)).unwrap(),
             folder,
+            ahead_ms,
         }
     }
 
@@ -74,10 +137,26 @@ impl Person {
 
     /// Closes the application and opens it again.
     pub fn restart(&mut self) {
-        // The database can be open only once, so the old one goes first.
+        self.close();
+        self.app = open(&self.folder, &self.ahead_ms);
+    }
+
+    /// The database can be open only once, so this one has to go before another.
+    pub fn close(&mut self) {
         let elsewhere = tempfile::tempdir().unwrap();
-        self.app = open(&elsewhere);
-        self.app = open(&self.folder);
+        self.app = open(&elsewhere, &self.ahead_ms);
+    }
+
+    /// Lets time pass without touching the keyboard.
+    pub fn pass(&mut self, time: Duration) {
+        self.sleep(time);
+        self.app.tick();
+    }
+
+    /// Lets time pass without the application running, like a computer that sleeps.
+    pub fn sleep(&mut self, time: Duration) {
+        let ms = u64::try_from(time.as_millis()).unwrap();
+        self.ahead_ms.fetch_add(ms, Ordering::SeqCst);
     }
 
     pub fn press(&mut self, key: KeyCode) {
@@ -151,8 +230,17 @@ impl Person {
     }
 }
 
-fn open(folder: &TempDir) -> App {
-    App::new(Files::new(Some(folder.path().to_owned())).unwrap(), true)
+fn open(folder: &TempDir, ahead_ms: &Arc<AtomicU64>) -> App {
+    let files = Files::new(Some(folder.path().to_owned())).unwrap();
+    let ahead_ms = Arc::clone(ahead_ms);
+    App::with_clock(files, true, move || {
+        now_ms() + ahead_ms.load(Ordering::SeqCst)
+    })
+}
+
+pub fn now_ms() -> u64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    u64::try_from(now.as_millis()).unwrap()
 }
 
 /// Two people who added each other, with their chats open.
