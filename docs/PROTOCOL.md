@@ -71,7 +71,7 @@ sequenceDiagram
 
 ### Nombres de usuario
 
-De 3 a 20 caracteres, solo `a-z`, `0-9` y `_`. El cliente y el servidor validan el nombre. No se convierten mayúsculas: se rechazan.
+De 3 a 20 caracteres, solo `a-z`, `0-9` y `_`. El cliente y el servidor validan el nombre. No se convierten mayúsculas: se rechazan. El cliente avisa antes de enviar; para el servidor, una trama con un nombre inválido es `malformed`.
 
 ## 4. Mensajes de transporte
 
@@ -106,9 +106,11 @@ Cada pedido del cliente lleva un `request_id` de 32 bits, y la respuesta lo repi
 
 ## 5. Claves
 
-- El cliente mantiene hasta 50 claves de un solo uso en el servidor y repone cuando quedan menos de 25.
+- El cliente mantiene hasta 50 claves de un solo uso en el servidor y repone cuando quedan menos de 25. El servidor avisa con `KeysLow`.
+- El servidor guarda hasta 100 claves de un solo uso por cuenta. Una publicación que supera ese total se rechaza entera con `rate_limited`.
+- El cliente marca las claves de un solo uso como publicadas antes de enviarlas y nunca las vuelve a enviar. Si se pierde la respuesta, genera otras: repetirlas podría entregar la misma a dos personas. La clave de respaldo sí se repite hasta recibir `KeysPublished`.
 - `ClaimKey` entrega la identidad y una clave de un solo uso, que se borra en la misma transacción. Dos clientes nunca reciben la misma.
-- Si no quedan, entrega la clave de respaldo, que se puede repetir.
+- Si no quedan, entrega la clave de respaldo, que se puede repetir. Una cuenta que todavía no publicó claves devuelve `unknown_user`.
 - El cliente verifica la firma de identidad y la de la clave antes de crear una sesión.
 - El cliente cambia la clave de respaldo cada 7 días. Antes de cambiarla, procesa toda la cola pendiente, porque `vodozemac` conserva solo la clave actual y la anterior.
 
@@ -279,13 +281,15 @@ El hash es HMAC-SHA-256 sobre `shsh/v1/deleted-username`, un byte cero y el nomb
 
 El servidor guarda cuentas con sus claves públicas y firmas, claves de un solo uso y de respaldo, mensajes pendientes y hashes de nombres eliminados. De cada pendiente guarda `queue_id`, `delivery_id`, remitente, destinatario, fecha, marca persistente, tipo Olm y texto cifrado.
 
-- Un pendiente se borra al confirmarse o a los 7 días. Los persistentes no vencen.
+- Un pendiente se borra al confirmarse o a los 7 días. Los persistentes no vencen. Lo borrado puede quedar hasta un minuto en el registro de escritura de SQLite, que se vacía una vez por minuto.
 - Repetir un `Send` con el mismo remitente y `delivery_id` mientras sigue pendiente devuelve `Accepted` sin duplicarlo.
 - Los envíos a una cuenta eliminada o inexistente devuelven `unknown_user`.
 
 | Límite (*inicial*) | Valor |
 |---|---|
 | Conexiones nuevas por IP | 20 por minuto |
+| Tramas por conexión | 50 por segundo, con ráfagas de 200 |
+| Claves de un solo uso guardadas por cuenta | 100 |
 | Registros por IP | 5 por hora |
 | Mensajes por cuenta | 10 por segundo, con ráfagas de 60 |
 | `ClaimKey` y `GetIdentity` por cuenta | 60 por hora cada uno |
@@ -308,7 +312,6 @@ El cliente deja de enviar `DeleteMessage` a las 98 órdenes pendientes por conta
 | `auth_failed` | No se pudo autenticar | Avisar; no reintentar solo |
 | `challenge_expired` | El desafío venció o ya se usó | Pedir otro o reconectar |
 | `username_unavailable` | El nombre no se puede registrar | Elegir otro |
-| `invalid_username` | El nombre no cumple el formato | Corregirlo |
 | `invalid_key` | Una firma o clave publicada no es válida | Avisar; no reintentar |
 | `unknown_user` | La cuenta no existe o fue eliminada | Avisar |
 | `rate_limited` | Demasiados pedidos | Esperar el tiempo sugerido |
