@@ -42,10 +42,9 @@ Para probarlo en tu equipo, usá `SHSH_SERVER_NAME=localhost`. Caddy crea un cer
 
 ## Desplegar en Fly.io
 
-> [!WARNING]
-> Todavía no uses esta opción con cuentas reales. No se probó en una máquina de Fly.io, con conexiones largas a través de Tor.
+Es una alternativa a Docker Compose y Caddy que entra en el [plan gratuito](https://docs.fly.io/about/free-plan), aunque pide una tarjeta. La configuración está en [`fly.toml`](../fly.toml): una máquina de 256 MB y un disco de 1 GB, unos 2,34 USD estimados de los 5 gratuitos por mes. **Si pasás los 5 USD, Fly.io cobra el mes entero.**
 
-Es una alternativa a Docker Compose y Caddy que entra en el [plan gratuito](https://docs.fly.io/about/free-plan), aunque pide una tarjeta. La configuración está en [`fly.toml`](../fly.toml): una máquina de 256 MB y un disco de 1 GB, unos 2,34 USD de los 5 gratuitos por mes. **Si pasás los 5 USD, Fly.io cobra el mes entero.**
+**Qué se probó:** así funciona `shsh-chat.fly.dev`. Un chat completo a través de Tor anduvo en Linux y en Windows, con conexiones abiertas durante 16 minutos. Los 5000 lugares de `fly.toml` se midieron con el mismo límite de memoria en otro equipo, no en Fly.io.
 
 **Quién ve qué:** el proxy de Fly.io abre TLS. No puede leer los mensajes, pero sí ver lo mismo que el servidor: qué cuentas entran, y qué buzones se usan y cuándo. La IP que recibe es la de una salida de Tor.
 
@@ -70,6 +69,15 @@ Es una alternativa a Docker Compose y Caddy que entra en el [plan gratuito](http
 
    ```
    fly deploy --ha=false
+   ```
+
+   Si el compilador remoto de Fly.io no responde, armá la imagen en tu equipo con Docker:
+
+   ```
+   fly auth docker
+   docker build --platform linux/amd64 -t registry.fly.io/NOMBRE:v1 .
+   docker push registry.fly.io/NOMBRE:v1
+   fly deploy --ha=false --image registry.fly.io/NOMBRE:v1
    ```
 
 6. Comprobá que responde `404` sin errores de certificado:
