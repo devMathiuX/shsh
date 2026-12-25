@@ -1,6 +1,6 @@
 //! Where the data of this device is.
 
-use std::{fs, io, path::PathBuf};
+use std::{fs, io, ops::RangeInclusive, path::PathBuf};
 
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
@@ -11,7 +11,13 @@ use crate::texts::Language;
 #[derive(Default, Serialize, Deserialize)]
 struct Settings {
     language: Option<Language>,
+    #[serde(default)]
+    auto_lock_minutes: Option<u64>,
 }
+
+/// Minutes without using the keyboard before the application locks itself.
+const AUTO_LOCK_DEFAULT: u64 = 5;
+pub const AUTO_LOCK_RANGE: RangeInclusive<u64> = 1..=60;
 
 pub struct Files {
     folder: PathBuf,
@@ -56,21 +62,45 @@ impl Files {
         Ok(())
     }
 
-    /// Unreadable settings count as none.
     pub fn language(&self) -> Option<Language> {
-        let bytes = fs::read(self.settings()).ok()?;
-        let settings: Settings = serde_json::from_slice(&bytes).ok()?;
-        settings.language
+        self.settings().language
     }
 
     pub fn save_language(&self, language: Language) -> io::Result<()> {
-        let settings = Settings {
+        self.save(&Settings {
             language: Some(language),
-        };
-        fs::write(self.settings(), serde_json::to_vec(&settings)?)
+            ..self.settings()
+        })
     }
 
-    fn settings(&self) -> PathBuf {
+    /// The file is not protected, so a value out of range counts as none.
+    pub fn auto_lock_minutes(&self) -> u64 {
+        self.settings()
+            .auto_lock_minutes
+            .filter(|minutes| AUTO_LOCK_RANGE.contains(minutes))
+            .unwrap_or(AUTO_LOCK_DEFAULT)
+    }
+
+    pub fn save_auto_lock_minutes(&self, minutes: u64) -> io::Result<()> {
+        self.save(&Settings {
+            auto_lock_minutes: Some(minutes),
+            ..self.settings()
+        })
+    }
+
+    /// Unreadable settings count as none.
+    fn settings(&self) -> Settings {
+        fs::read(self.settings_file())
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    fn save(&self, settings: &Settings) -> io::Result<()> {
+        fs::write(self.settings_file(), serde_json::to_vec(settings)?)
+    }
+
+    fn settings_file(&self) -> PathBuf {
         self.folder.join("settings.json")
     }
 }

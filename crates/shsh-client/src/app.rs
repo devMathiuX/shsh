@@ -1,7 +1,10 @@
 //! What the application knows and how it reacts. It never reads the terminal itself, so
 //! tests can drive it like a person would.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    future::pending,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use secrecy::SecretString;
@@ -11,7 +14,8 @@ use shsh_core::{
     display::sanitize,
     engine::{Engine, Event, Fault, Notice},
     passphrase::{self, WordList},
-    profile::Profile,
+    profile::{Delivery, Profile},
+    reconnect::Backoff,
     verification::VerificationCode,
 };
 use shsh_proto::{
@@ -19,6 +23,7 @@ use shsh_proto::{
     names::{ServerName, Username},
     transport::ErrorCode,
 };
+use tokio::time::{Instant, sleep_until};
 use zeroize::Zeroizing;
 
 use crate::{
@@ -44,6 +49,19 @@ pub struct App {
     link: Option<Link>,
     pub(crate) work: Option<Work>,
     quit: bool,
+    /// The time in milliseconds since 1970. Tests replace it.
+    now_ms: Box<dyn Fn() -> u64>,
+    last_use: LastUse,
+    auto_lock: Duration,
+}
+
+/// When the keyboard was last used.
+///
+/// One clock can stop while the computer sleeps and the other can be set back, so the
+/// one that moved more counts.
+struct LastUse {
+    at: Instant,
+    at_ms: u64,
 }
 
 pub(crate) enum Screen {
@@ -83,12 +101,19 @@ pub(crate) enum Work {
 pub(crate) enum Network {
     Connecting,
     Online,
+    /// It connects again on its own.
+    Reconnecting,
+    /// Trying again would not help.
     Offline,
 }
 
 pub(crate) struct Chats {
     pub engine: Engine,
     pub network: Network,
+    backoff: Backoff,
+    retry_at: Option<Instant>,
+    /// What was said about losing the connection, to take it back later.
+    offline_notice: Option<String>,
     pub contacts: Vec<Contact>,
     pub selected: usize,
     pub open: Option<OpenChat>,
@@ -114,10 +139,34 @@ pub(crate) struct OpenChat {
 }
 
 pub(crate) struct ShownMessage {
-    pub from_me: bool,
+    /// `None` if the contact wrote it.
+    pub mark: Option<Mark>,
     pub sent_at_ms: u64,
     /// Already safe to show.
     pub text: Zeroizing<String>,
+}
+
+/// What is known about a message that was sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Mark {
+    Pending,
+    Sent,
+    Delivered,
+    /// Sent so long ago that it may have expired.
+    Overdue,
+    Failed,
+}
+
+impl Mark {
+    fn new(delivery: Delivery, now_ms: u64) -> Self {
+        match delivery {
+            Delivery::Pending => Self::Pending,
+            Delivery::Sent { .. } if delivery.is_overdue(now_ms) => Self::Overdue,
+            Delivery::Sent { .. } => Self::Sent,
+            Delivery::Delivered => Self::Delivered,
+            Delivery::Failed => Self::Failed,
+        }
+    }
 }
 
 pub(crate) enum Popup {
@@ -133,6 +182,10 @@ pub(crate) enum Popup {
 
 impl App {
     pub fn new(files: Files, color: bool) -> Self {
+        Self::with_clock(files, color, system_now_ms)
+    }
+
+    pub fn with_clock(files: Files, color: bool, now_ms: impl Fn() -> u64 + 'static) -> Self {
         let language = files.language();
         let screen = if files.has_profile() {
             Screen::Unlock(Input::new(MAX_PASSWORD_LEN))
@@ -147,10 +200,16 @@ impl App {
             color,
             screen,
             notice: None,
+            auto_lock: Duration::from_secs(files.auto_lock_minutes() * 60),
             files,
             link: None,
             work: None,
             quit: false,
+            last_use: LastUse {
+                at: Instant::now(),
+                at_ms: now_ms(),
+            },
+            now_ms: Box::new(now_ms),
         }
     }
 
@@ -171,19 +230,76 @@ impl App {
         }
     }
 
-    /// Waits for the network. Without a connection it never completes.
+    /// Waits for the network, or for the moment to connect again.
     pub async fn next_link_event(&mut self) -> LinkEvent {
-        match &mut self.link {
-            Some(link) => link.next().await,
-            None => std::future::pending().await,
+        if let Some(link) = &mut self.link {
+            return link.next().await;
+        }
+        match &self.screen {
+            Screen::Chats(chats) => match chats.retry_at {
+                Some(at) => {
+                    sleep_until(at).await;
+                    LinkEvent::Retry
+                }
+                None => pending().await,
+            },
+            _ => pending().await,
         }
     }
 
     pub fn tick(&mut self) {
+        if self.lock_if_idle() {
+            return;
+        }
+        let now_ms = (self.now_ms)();
         if let Screen::Chats(chats) = &mut self.screen {
-            let result = chats.engine.tick(now_ms());
+            let result = chats.engine.tick(now_ms);
             self.finish(result);
         }
+    }
+
+    // Locking.
+
+    /// Forgets the keys and the messages, and closes the connection. Whatever arrives
+    /// waits in the server, because nothing acknowledges it.
+    fn lock(&mut self) {
+        self.link = None;
+        self.work = None;
+        // Leaving the screen closes the database and wipes what was open.
+        self.screen = Screen::Unlock(Input::new(MAX_PASSWORD_LEN));
+        self.notice = Some(self.texts.get("notice-locked"));
+    }
+
+    fn lock_if_idle(&mut self) -> bool {
+        let used = &self.last_use;
+        let idle = (self.now_ms)().saturating_sub(used.at_ms);
+        let idle = used.at.elapsed().max(Duration::from_millis(idle));
+        if idle < self.auto_lock {
+            return false;
+        }
+        match &mut self.screen {
+            Screen::Chats(_) => {
+                self.lock();
+                true
+            }
+            // A password that was typed and left there would open it for anyone.
+            Screen::Unlock(input) => {
+                input.clear();
+                false
+            }
+            Screen::Setup(_) => false,
+        }
+    }
+
+    /// Returns whether the application locked instead, so that what was typed after
+    /// waking up a computer does not reach a chat.
+    fn used(&mut self) -> bool {
+        let locked = self.lock_if_idle();
+        self.last_use = LastUse {
+            at: Instant::now(),
+            at_ms: (self.now_ms)(),
+        };
+        locked
     }
 
     // The keyboard.
@@ -192,6 +308,9 @@ impl App {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         if control && key.code == KeyCode::Char('c') {
             self.quit = true;
+            return;
+        }
+        if self.used() {
             return;
         }
         match &self.screen {
@@ -208,7 +327,7 @@ impl App {
     }
 
     pub fn paste(&mut self, text: &str) {
-        if self.work.is_some() {
+        if self.used() || self.work.is_some() {
             return;
         }
         match &mut self.screen {
@@ -388,6 +507,9 @@ impl App {
         self.screen = Screen::Chats(Box::new(Chats {
             engine: Engine::new(profile),
             network: Network::Connecting,
+            backoff: Backoff::default(),
+            retry_at: None,
+            offline_notice: None,
             contacts: Vec::new(),
             selected: 0,
             open: None,
@@ -552,7 +674,7 @@ impl App {
         let contact = chat.contact.username.clone();
         chat.scroll = 0;
         let text = Text::from(chats.input.as_str());
-        let result = chats.engine.send_text(&contact, text, now_ms());
+        let result = chats.engine.send_text(&contact, text, (self.now_ms)());
         if result.is_ok() {
             chats.input.clear();
         }
@@ -566,6 +688,17 @@ impl App {
         let open = chats.open.as_ref().map(|chat| chat.contact.clone());
         match command {
             Command::Quit => self.quit = true,
+            Command::Lock => self.lock(),
+            Command::AutoLock(minutes) => {
+                self.notice = Some(match self.files.save_auto_lock_minutes(minutes) {
+                    Ok(()) => {
+                        self.auto_lock = Duration::from_secs(minutes * 60);
+                        let minutes = minutes.to_string();
+                        self.texts.with("notice-auto-lock", "minutes", &minutes)
+                    }
+                    Err(_) => self.texts.get("error-local"),
+                });
+            }
             Command::Help => chats.popup = Some(Popup::Help { scroll: 0 }),
             Command::Language(language) => {
                 self.texts = Texts::new(language);
@@ -575,7 +708,7 @@ impl App {
                 }));
             }
             Command::Add(username) => {
-                let result = chats.engine.add_contact(&username, now_ms());
+                let result = chats.engine.add_contact(&username, (self.now_ms)());
                 self.finish(result);
             }
             Command::Verify | Command::Block | Command::Unblock => {
@@ -616,7 +749,7 @@ impl App {
 
     fn accept(&mut self, contact: &Username) {
         if let Screen::Chats(chats) = &mut self.screen {
-            let result = chats.engine.accept_contact(contact, now_ms());
+            let result = chats.engine.accept_contact(contact, (self.now_ms)());
             self.finish(result);
         }
     }
@@ -657,15 +790,19 @@ impl App {
                     chats.engine.connected();
                     self.finish(Ok(()));
                 }
-                LinkEvent::Frame(bytes) => match chats.engine.receive(&bytes, now_ms()) {
+                LinkEvent::Frame(bytes) => match chats.engine.receive(&bytes, (self.now_ms)()) {
                     Ok(()) => self.finish(Ok(())),
                     Err(Fault::Local(error)) => {
                         self.finish(Err(error));
-                        self.go_offline("error-local");
+                        self.reconnect("error-local", None);
                     }
-                    Err(Fault::Protocol) => self.go_offline("error-protocol"),
+                    Err(Fault::Protocol) => self.reconnect("error-protocol", None),
                 },
-                LinkEvent::Closed(reason) => self.go_offline(explain(reason)),
+                LinkEvent::Closed(reason) => self.reconnect(explain(reason), None),
+                LinkEvent::Retry => {
+                    chats.retry_at = None;
+                    self.link = Some(Link::open(chats.engine.profile().server()));
+                }
             },
         }
     }
@@ -679,20 +816,34 @@ impl App {
                 self.go_to(Step::Server);
                 self.notice = Some(self.texts.get(explain(*reason)));
             }
-            LinkEvent::Frame(_) => {}
+            LinkEvent::Frame(_) | LinkEvent::Retry => {}
         }
     }
 
-    fn go_offline(&mut self, reason: &str) {
-        self.link = None;
+    /// Closes the connection and tries again later, at least after `wait_secs`.
+    fn reconnect(&mut self, reason: &str, wait_secs: Option<u32>) {
+        self.go_offline(reason, Network::Reconnecting);
         if let Screen::Chats(chats) = &mut self.screen {
-            chats.engine.disconnected();
-            // A refusal already gave a better explanation.
-            if chats.network != Network::Offline {
-                self.notice = Some(self.texts.get(reason));
-            }
-            chats.network = Network::Offline;
+            let least = Duration::from_secs(wait_secs.unwrap_or_default().into());
+            chats.retry_at = Some(Instant::now() + chats.backoff.next_wait().max(least));
         }
+    }
+
+    fn go_offline(&mut self, reason: &str, network: Network) {
+        self.link = None;
+        let Screen::Chats(chats) = &mut self.screen else {
+            return;
+        };
+        chats.engine.disconnected();
+        chats.retry_at = None;
+        // Each failed attempt would cover whatever is being said.
+        if chats.network != Network::Reconnecting || network == Network::Offline {
+            let notice = self.texts.get(reason);
+            chats.offline_notice = Some(notice.clone());
+            self.notice = Some(notice);
+        }
+        chats.network = network;
+        self.finish(Ok(()));
     }
 
     /// Takes what an operation left in the engine: frames, events and maybe an error.
@@ -713,7 +864,14 @@ impl App {
                 return;
             };
             match event {
-                Event::Online => chats.network = Network::Online,
+                Event::Online => {
+                    chats.network = Network::Online;
+                    chats.backoff.reset();
+                    let notice = chats.offline_notice.take();
+                    if notice.is_some() && notice == self.notice {
+                        self.notice = None;
+                    }
+                }
                 Event::ContactsChanged => self.refresh_contacts(),
                 Event::MessagesChanged(username) => {
                     let open = chats.open.as_ref().map(|chat| &chat.contact.username);
@@ -723,20 +881,33 @@ impl App {
                     self.refresh_contacts();
                 }
                 Event::Notice(notice) => self.notice = Some(self.describe(&notice)),
-                Event::Refused(ErrorCode::UsernameUnavailable) => self.choose_another_name(),
-                Event::Refused(code) => {
-                    chats.network = Network::Offline;
-                    self.notice = Some(self.texts.get(match code {
-                        ErrorCode::UnsupportedVersion => "error-update",
-                        ErrorCode::AuthFailed => "error-access",
-                        ErrorCode::SessionReplaced => "error-replaced",
-                        ErrorCode::Malformed => "error-protocol",
-                        ErrorCode::RateLimited => "notice-too-many-requests",
-                        _ => "error-server",
-                    }));
+                Event::Refused {
+                    code,
+                    retry_after_secs,
+                } => {
+                    self.refused(code, retry_after_secs);
+                    return;
                 }
             }
         }
+    }
+
+    fn refused(&mut self, code: ErrorCode, retry_after_secs: Option<u32>) {
+        let final_reason = match code {
+            ErrorCode::UsernameUnavailable => return self.choose_another_name(),
+            ErrorCode::UnsupportedVersion => "error-update",
+            ErrorCode::AuthFailed | ErrorCode::InvalidKey => "error-access",
+            ErrorCode::SessionReplaced => "error-replaced",
+            _ => {
+                let reason = match code {
+                    ErrorCode::Malformed => "error-protocol",
+                    ErrorCode::RateLimited => "notice-too-many-requests",
+                    _ => "error-server",
+                };
+                return self.reconnect(reason, retry_after_secs);
+            }
+        };
+        self.go_offline(final_reason, Network::Offline);
     }
 
     fn refresh_contacts(&mut self) {
@@ -762,6 +933,7 @@ impl App {
     }
 
     fn refresh_messages(&mut self) {
+        let now_ms = (self.now_ms)();
         let Screen::Chats(chats) = &mut self.screen else {
             return;
         };
@@ -778,7 +950,7 @@ impl App {
                 chat.messages = messages
                     .into_iter()
                     .map(|message| ShownMessage {
-                        from_me: message.from_me,
+                        mark: message.delivery.map(|delivery| Mark::new(delivery, now_ms)),
                         sent_at_ms: message.sent_at_ms,
                         text: Zeroizing::new(sanitize(message.text.as_str())),
                     })
@@ -804,6 +976,7 @@ impl App {
             Notice::ContactBlocked(name) => ("notice-contact-blocked", name),
             Notice::UnknownUser(name) => ("notice-unknown-user", name),
             Notice::RequestSent(name) => ("notice-request-sent", name),
+            Notice::RequestNotSent(name) => ("notice-request-not-sent", name),
             Notice::RequestReceived(name) => ("notice-request-received", name),
             Notice::RequestAccepted(name) => ("notice-request-accepted", name),
             Notice::KeyChanged(name) => ("notice-key-changed", name),
@@ -892,7 +1065,7 @@ fn explain(reason: Reason) -> &'static str {
     }
 }
 
-fn now_ms() -> u64 {
+fn system_now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()

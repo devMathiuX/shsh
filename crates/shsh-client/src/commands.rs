@@ -2,12 +2,14 @@
 
 use shsh_proto::names::Username;
 
-use crate::texts::Language;
+use crate::{files::AUTO_LOCK_RANGE, texts::Language};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Add,
     Verify,
+    Lock,
+    AutoLock,
     Block,
     Unblock,
     Language,
@@ -25,7 +27,7 @@ pub struct Definition {
     pub argument: Option<&'static str>,
 }
 
-pub const COMMANDS: [Definition; 7] = [
+pub const COMMANDS: [Definition; 9] = [
     Definition {
         kind: Kind::Add,
         spanish: "/agregar",
@@ -39,6 +41,20 @@ pub const COMMANDS: [Definition; 7] = [
         english: "/verify",
         description: "command-verify",
         argument: None,
+    },
+    Definition {
+        kind: Kind::Lock,
+        spanish: "/bloquear",
+        english: "/lock",
+        description: "command-lock",
+        argument: None,
+    },
+    Definition {
+        kind: Kind::AutoLock,
+        spanish: "/autobloqueo",
+        english: "/autolock",
+        description: "command-auto-lock",
+        argument: Some("argument-minutes"),
     },
     Definition {
         kind: Kind::Block,
@@ -90,6 +106,9 @@ impl Definition {
 pub enum Command {
     Add(Username),
     Verify,
+    Lock,
+    /// After how many minutes.
+    AutoLock(u64),
     Block,
     Unblock,
     Language(Language),
@@ -125,6 +144,12 @@ pub fn parse(typed: &str) -> Result<Command, &'static str> {
             Command::Add(username.parse().map_err(|_| "error-username")?)
         }
         Kind::Verify => Command::Verify,
+        Kind::Lock => Command::Lock,
+        Kind::AutoLock => argument
+            .and_then(|minutes| minutes.parse().ok())
+            .filter(|minutes| AUTO_LOCK_RANGE.contains(minutes))
+            .map(Command::AutoLock)
+            .ok_or("error-need-minutes")?,
         Kind::Block => Command::Block,
         Kind::Unblock => Command::Unblock,
         Kind::Language => argument
@@ -146,6 +171,8 @@ mod tests {
             ("/agregar ana", "/add ana"),
             ("/verificar", "/verify"),
             ("/idioma en", "/language en"),
+            ("/bloquear", "/lock"),
+            ("/autobloqueo 10", "/autolock 10"),
             ("/salir", "/quit"),
         ] {
             assert_eq!(parse(spanish), parse(english));
@@ -158,6 +185,10 @@ mod tests {
         assert_eq!(parse("/nada"), Err("error-unknown-command"));
         assert_eq!(parse("/agregar"), Err("error-need-username"));
         assert_eq!(parse("/agregar Ana!"), Err("error-username"));
+        for minutes in ["", "0", "61", "-1", "no"] {
+            let typed = format!("/autobloqueo {minutes}");
+            assert_eq!(parse(&typed), Err("error-need-minutes"));
+        }
         assert_eq!(parse("/idioma fr"), Err("error-need-language"));
     }
 
@@ -166,7 +197,9 @@ mod tests {
         let names = |typed| -> Vec<_> { matching(typed).iter().map(|c| c.spanish).collect() };
         assert_eq!(matching("/").len(), COMMANDS.len());
         assert_eq!(names("/ver"), ["/verificar"]);
-        assert_eq!(names("/a"), ["/agregar", "/ayuda"]);
+        assert_eq!(names("/a"), ["/agregar", "/autobloqueo", "/ayuda"]);
+        // The first one is what Enter runs.
+        assert_eq!(names("/bloquear"), ["/bloquear", "/bloquear-contacto"]);
         assert!(names("/agregar ").is_empty());
         assert!(names("hola").is_empty());
     }

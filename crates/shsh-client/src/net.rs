@@ -26,6 +26,8 @@ pub enum LinkEvent {
     Frame(Vec<u8>),
     /// The last event.
     Closed(Reason),
+    /// There is no connection, and it is time to try again.
+    Retry,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
