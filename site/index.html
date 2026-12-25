@@ -89,8 +89,8 @@
     <section>
       <div class="wrap">
         <div class="intro">
-          <h2>El servidor va a recibir un sobre sin nombres.</h2>
-          <p>Cada mensaje se cifra en tu equipo y se abre recién en el de la otra persona. En la primera versión va a llegar a un buzón numerado, sin decirle al servidor de quién es. Escribí algo y mirá qué le llega a cada uno.</p>
+          <h2>El servidor recibe un sobre sin nombres.</h2>
+          <p>Cada mensaje se cifra en tu equipo y se abre recién en el de la otra persona. Llega a un buzón numerado, y el servidor no recibe de quién es. Escribí algo y mirá qué le llega a cada uno.</p>
         </div>
         <div class="post">
           <div class="sheet">
@@ -98,7 +98,7 @@
             <textarea id="message" rows="3" maxlength="60" autocomplete="off" spellcheck="false">nos vemos a las ocho</textarea>
           </div>
           <div class="envelope tint">
-            <span class="who">Lo que va a ver el servidor</span>
+            <span class="who">Lo que ve el servidor</span>
             <dl>
               <dt>Buzón</dt><dd>7f3a…</dd>
               <dt>Llegó por</dt><dd>Tor, sin tu dirección IP</dd>
@@ -112,7 +112,7 @@
             <output id="received" for="message" aria-live="off">nos vemos a las ocho</output>
           </div>
         </div>
-        <p class="fine">Es una ilustración: el texto se cifra en esta página y no se envía a ningún lado. En Shsh cifra Olm, el protocolo de doble trinquete, con la biblioteca <code>vodozemac</code>. El servidor guarda cada mensaje hasta que se entrega, o 7 días. También va a ver si es una orden de borrado, y podría intentar <a href="#limites">adivinar por los horarios</a>.</p>
+        <p class="fine">Es una ilustración: el texto se cifra en esta página y no se envía a ningún lado. En Shsh cifra Olm, el protocolo de doble trinquete, con la biblioteca <code>vodozemac</code>. El servidor guarda cada mensaje hasta que se entrega, o 7 días. También ve si es una orden de borrado, y puede intentar <a href="#limites">adivinar por los horarios</a>.</p>
       </div>
     </section>
 
@@ -131,7 +131,7 @@ cd shsh
 cargo run --release --locked --package shsh-client</pre>
               <button class="copy" type="button" data-done="Copiado" data-failed="Seleccionado: copialo con el teclado" hidden>Copiar comandos</button>
             </div>
-            <p class="after">El código de hoy ya usa Tor, pero todavía no los buzones: el servidor ve quién le escribe a quién. Para probar sin un servidor propio, seguí los pasos del <a href="https://github.com/devMathiuX/shsh#compilar-desde-el-código">README</a>.</p>
+            <p class="after">Todavía no se probó un chat completo por Tor contra un servidor publicado. Para probar sin un servidor propio, seguí los pasos del <a href="https://github.com/devMathiuX/shsh#compilar-desde-el-código">README</a>.</p>
           </div>
           <div>
             <h3>Después, dentro de Shsh</h3>
@@ -184,7 +184,7 @@ cargo run --release --locked --package shsh-client</pre>
       <div class="wrap">
         <h2>Antes de usarlo, tené en cuenta esto.</h2>
         <ul>
-          <li><h3>El servidor podría adivinar quién habla con quién.</h3><p>La primera versión no se lo va a decir, pero el servidor va a ver qué cuentas existen, cuándo inician sesión, qué cuenta recibió una solicitud de contacto y cuándo se usa cada buzón. Con pocos usuarios, los horarios pueden alcanzar para deducirlo.</p></li>
+          <li><h3>El servidor puede adivinar quién habla con quién.</h3><p>No se le informa, pero ve qué cuentas existen, cuándo inician sesión, qué cuenta recibió una solicitud de contacto y cuándo se usa cada buzón. Con pocos usuarios, los horarios pueden alcanzar para deducirlo.</p></li>
           <li><h3>Tu proveedor de internet ve que usás Tor.</h3><p>No ve a qué servidor de Shsh te conectás. En una red que bloquea Tor, Shsh no funciona.</p></li>
           <li><h3>El borrado remoto no está garantizado.</h3><p>Un programa modificado puede ignorarlo, y no alcanza a capturas, copias ni backups.</p></li>
           <li><h3>Un equipo infectado puede leer todo.</h3><p>El cifrado protege el camino y los archivos guardados, no una computadora ya comprometida.</p></li>
