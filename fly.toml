@@ -6,6 +6,8 @@ primary_region = "iad"
 
 [env]
 SHSH_SERVER_NAME = "shsh-example.fly.dev"
+# The same as hard_limit below.
+SHSH_MAX_CONNECTIONS = "5000"
 
 [build]
 dockerfile = "Dockerfile"
@@ -30,11 +32,11 @@ auto_stop_machines = "off"
 auto_start_machines = true
 min_machines_running = 1
 
-# 1000 connections used 158 MB on version 0.1.0.
+# With a limit of 200 MB, 9000 connections and some traffic used 132 MB.
 [http_service.concurrency]
 type = "connections"
-soft_limit = 800
-hard_limit = 1000
+soft_limit = 4000
+hard_limit = 5000
 
 # The server answers 404 outside its only route, so an HTTP check would fail.
 [checks.listening]
