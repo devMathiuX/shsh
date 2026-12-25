@@ -72,7 +72,7 @@ The checksum detects a damaged download. It does not prove who made the program,
 ## Send your first message
 
 1. Open Shsh. Choose the language and type the name of the server.
-2. Choose your username and a password. You can use the phrase that the program suggests with `Tab`. **Keep it safe: it cannot be recovered.**
+2. Choose your username and a password. The program suggests a phrase, which you can use with `Tab`. Write it down before going on, because it asks for it again. **Keep it safe: it cannot be recovered.**
 3. Type `/add` and the name of the other person, for example `/add felipe`.
 4. The other person sees your request, opens it with `Enter`, chooses *Accept* and confirms with `Enter`.
 5. Open the chat with `Enter`, type your message and send it with `Enter`.

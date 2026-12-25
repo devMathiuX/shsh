@@ -72,7 +72,7 @@ La suma detecta una descarga dañada. No prueba quién hizo el programa, porque 
 ## Enviar el primer mensaje
 
 1. Abrí Shsh. Elegí el idioma y escribí el nombre del servidor.
-2. Elegí tu nombre de usuario y una contraseña. Podés usar la frase que sugiere el programa con `Tab`. **Guardala bien: no se puede recuperar.**
+2. Elegí tu nombre de usuario y una contraseña. El programa sugiere una frase, que podés usar con `Tab`. Anotala antes de seguir, porque la pide de nuevo. **Guardala bien: no se puede recuperar.**
 3. Escribí `/agregar` y el nombre de la otra persona, por ejemplo `/agregar felipe`.
 4. La otra persona ve tu solicitud, la abre con `Enter`, elige *Aceptar* y confirma con `Enter`.
 5. Abrí el chat con `Enter`, escribí tu mensaje y mandalo con `Enter`.
