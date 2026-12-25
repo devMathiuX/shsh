@@ -16,13 +16,13 @@ pub fn wrap(text: &str, width: usize) -> Vec<String> {
                 lines.push(std::mem::take(&mut line));
                 used = 0;
             }
-            for grapheme in word.graphemes(true) {
-                if used + grapheme.width() > width {
+            for piece in word.graphemes(true).flat_map(|g| split(g, width)) {
+                if used + piece.width() > width {
                     lines.push(std::mem::take(&mut line));
                     used = 0;
                 }
-                line.push_str(grapheme);
-                used += grapheme.width();
+                line.push_str(piece);
+                used += piece.width();
             }
             // A space at the end of a full line is not needed.
             if token.len() > word.len() && used < width {
@@ -33,6 +33,16 @@ pub fn wrap(text: &str, width: usize) -> Vec<String> {
         lines.push(line);
     }
     lines
+}
+
+/// Some characters join the next one without a limit, so what counts as a single one can
+/// be wider than the line. The end of it would not be seen.
+fn split(grapheme: &str, width: usize) -> Vec<&str> {
+    if grapheme.width() <= width {
+        vec![grapheme]
+    } else {
+        grapheme.split_inclusive(|_| true).collect()
+    }
 }
 
 #[cfg(test)]
@@ -58,5 +68,12 @@ mod tests {
                 assert!(line.width() <= width.max(2));
             }
         }
+    }
+    #[test]
+    fn characters_that_join_without_a_limit_are_not_hidden() {
+        let joined = "\u{6dd}".repeat(5) + "a";
+        let lines = wrap(&joined, 4);
+        assert!(lines.iter().all(|line| line.width() <= 4));
+        assert_eq!(lines.concat(), joined);
     }
 }
