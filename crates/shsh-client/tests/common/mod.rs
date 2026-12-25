@@ -26,6 +26,8 @@ use tokio::{
 
 pub const PASSWORD: &str = "una clave de prueba";
 const PATIENCE: Duration = Duration::from_secs(20);
+/// Longer than a slow machine takes to answer.
+const A_MOMENT: Duration = Duration::from_secs(1);
 
 pub struct TestServer {
     pub name: String,
@@ -223,8 +225,7 @@ impl Person {
 
     /// Processes what already arrived and a little more.
     pub async fn wait_a_moment(&mut self) {
-        while let Ok(event) = timeout(Duration::from_millis(300), self.app.next_link_event()).await
-        {
+        while let Ok(event) = timeout(A_MOMENT, self.app.next_link_event()).await {
             self.app.link_event(event);
         }
     }
@@ -247,10 +248,15 @@ pub fn now_ms() -> u64 {
 pub async fn ana_and_beto(server: &TestServer, size: (u16, u16)) -> (Person, Person) {
     let mut ana = Person::registered("ana", server, size).await;
     let mut beto = Person::registered("beto", server, size).await;
-    // The keys of Beto may still be on their way to the server.
-    beto.wait_a_moment().await;
-    ana.write("/agregar beto");
-    ana.wait_for("Solicitud enviada a beto").await;
+    // Until the server has the keys of Beto, it says that he does not exist.
+    let ask = async {
+        while !ana.words().contains("Solicitud enviada a beto") {
+            beto.wait_a_moment().await;
+            ana.write("/agregar beto");
+            ana.wait_a_moment().await;
+        }
+    };
+    timeout(PATIENCE, ask).await.unwrap();
     beto.wait_for("ana quiere hablar con vos").await;
     beto.press(KeyCode::Enter);
     beto.press(KeyCode::Down);
