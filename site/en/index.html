@@ -34,7 +34,7 @@
     <div class="wrap opening">
       <div class="window">
         <h1>A chat for two, in a sealed envelope.</h1>
-        <p class="lead">Shsh is an end-to-end encrypted chat that runs entirely in the terminal. The server carries the messages, but it cannot read them. The first version will connect over Tor, so that it does not see your IP address either.</p>
+        <p class="lead">Shsh is an end-to-end encrypted chat that runs entirely in the terminal. The server carries the messages, but it cannot read them. It connects over Tor, so the server does not see your IP address either.</p>
         <div class="actions">
           <a class="button" href="#instalar">Try Shsh</a>
           <a href="https://github.com/devMathiuX/shsh">Code on GitHub</a>
@@ -131,7 +131,7 @@ cd shsh
 cargo run --release --locked --package shsh-client</pre>
               <button class="copy" type="button" data-done="Copied" data-failed="Selected: copy it with the keyboard" hidden>Copy commands</button>
             </div>
-            <p class="after">Today’s code still connects directly, without Tor or mailboxes: the server sees your IP address and who writes to whom. To try it without a server of your own, follow the steps in the <a href="https://github.com/devMathiuX/shsh/blob/main/README.en.md#build-from-source">README</a>.</p>
+            <p class="after">Today’s code already uses Tor, but not the mailboxes yet: the server sees who writes to whom. To try it without a server of your own, follow the steps in the <a href="https://github.com/devMathiuX/shsh/blob/main/README.en.md#build-from-source">README</a>.</p>
           </div>
           <div>
             <h3>Then, inside Shsh</h3>
@@ -185,7 +185,7 @@ cargo run --release --locked --package shsh-client</pre>
         <h2>Before you use it, keep this in mind.</h2>
         <ul>
           <li><h3>The server could guess who talks to whom.</h3><p>The first version will not tell it, but the server will see which accounts exist, when they sign in, which account received a contact request and when each mailbox is used. With few users, the timing can be enough to work it out.</p></li>
-          <li><h3>Your internet provider will see that you use Tor.</h3><p>It will not see which Shsh server you connect to. On a network that blocks Tor, the first version will not work.</p></li>
+          <li><h3>Your internet provider sees that you use Tor.</h3><p>It does not see which Shsh server you connect to. On a network that blocks Tor, Shsh does not work.</p></li>
           <li><h3>Remote deletion is not guaranteed.</h3><p>A modified program can ignore it, and it does not reach screenshots, copies or backups.</p></li>
           <li><h3>An infected device can read everything.</h3><p>Encryption protects the route and the saved files, not a computer that is already compromised.</p></li>
           <li><h3>Without the password there is no way back.</h3><p>There is no recovery, no backups and no multiple devices per account.</p></li>

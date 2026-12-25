@@ -34,7 +34,7 @@
     <div class="wrap opening">
       <div class="window">
         <h1>Una charla de a dos, en sobre cerrado.</h1>
-        <p class="lead">Shsh es un chat cifrado de extremo a extremo que funciona por completo en la terminal. El servidor lleva los mensajes, pero no puede leerlos. La primera versión va a conectarse por Tor, para que tampoco vea tu dirección IP.</p>
+        <p class="lead">Shsh es un chat cifrado de extremo a extremo que funciona por completo en la terminal. El servidor lleva los mensajes, pero no puede leerlos. Se conecta por Tor, así que tampoco ve tu dirección IP.</p>
         <div class="actions">
           <a class="button" href="#instalar">Probar Shsh</a>
           <a href="https://github.com/devMathiuX/shsh">Código en GitHub</a>
@@ -131,7 +131,7 @@ cd shsh
 cargo run --release --locked --package shsh-client</pre>
               <button class="copy" type="button" data-done="Copiado" data-failed="Seleccionado: copialo con el teclado" hidden>Copiar comandos</button>
             </div>
-            <p class="after">El código de hoy todavía se conecta directo, sin Tor ni buzones: el servidor ve tu dirección IP y quién le escribe a quién. Para probar sin un servidor propio, seguí los pasos del <a href="https://github.com/devMathiuX/shsh#compilar-desde-el-código">README</a>.</p>
+            <p class="after">El código de hoy ya usa Tor, pero todavía no los buzones: el servidor ve quién le escribe a quién. Para probar sin un servidor propio, seguí los pasos del <a href="https://github.com/devMathiuX/shsh#compilar-desde-el-código">README</a>.</p>
           </div>
           <div>
             <h3>Después, dentro de Shsh</h3>
@@ -185,7 +185,7 @@ cargo run --release --locked --package shsh-client</pre>
         <h2>Antes de usarlo, tené en cuenta esto.</h2>
         <ul>
           <li><h3>El servidor podría adivinar quién habla con quién.</h3><p>La primera versión no se lo va a decir, pero el servidor va a ver qué cuentas existen, cuándo inician sesión, qué cuenta recibió una solicitud de contacto y cuándo se usa cada buzón. Con pocos usuarios, los horarios pueden alcanzar para deducirlo.</p></li>
-          <li><h3>Tu proveedor de internet va a ver que usás Tor.</h3><p>No va a ver a qué servidor de Shsh te conectás. En una red que bloquea Tor, la primera versión no va a funcionar.</p></li>
+          <li><h3>Tu proveedor de internet ve que usás Tor.</h3><p>No ve a qué servidor de Shsh te conectás. En una red que bloquea Tor, Shsh no funciona.</p></li>
           <li><h3>El borrado remoto no está garantizado.</h3><p>Un programa modificado puede ignorarlo, y no alcanza a capturas, copias ni backups.</p></li>
           <li><h3>Un equipo infectado puede leer todo.</h3><p>El cifrado protege el camino y los archivos guardados, no una computadora ya comprometida.</p></li>
           <li><h3>Sin la contraseña no hay vuelta atrás.</h3><p>No hay recuperación, copias de respaldo ni varios dispositivos por cuenta.</p></li>

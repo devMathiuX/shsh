@@ -2,7 +2,7 @@
 
 **A chat for two, in a sealed envelope.**
 
-Shsh is a chat for two people with end-to-end encryption that runs entirely in the terminal. The server carries the messages, but it cannot read them. The first version, coming soon, will connect over Tor so that it does not see your IP address either. For Linux, macOS and Windows.
+Shsh is a chat for two people with end-to-end encryption that runs entirely in the terminal. The server carries the messages, but it cannot read them. It connects over Tor, so the server does not see your IP address either. Coming soon to Linux, macOS and Windows.
 
 [Website](https://devmathiux.github.io/shsh/en/) · [Install](#install) · [First message](#send-your-first-message) · [Commands](#commands) · [Limits](#security-limits) · [Leer en español](README.md)
 
@@ -11,7 +11,7 @@ Shsh is a chat for two people with end-to-end encryption that runs entirely in t
 ## What you can do
 
 - **Write to someone who is offline.** The encrypted message waits on the server for up to 7 days.
-- **Connect over Tor without installing anything else.** It comes with the first version, inside the program and always on.
+- **Connect over Tor without installing anything else.** It is inside the program and always on.
 - **Delete for both** a message, a chat or everything, or have messages expire by themselves.
 - **Chat without saving anything to disk**, with the temporary mode.
 - **Check who you are talking to**, by comparing a 60-digit code.
@@ -21,7 +21,7 @@ Shsh is a chat for two people with end-to-end encryption that runs entirely in t
 ## What you need
 
 - A terminal. On Windows, use *Terminal* or *PowerShell*.
-- A network that allows Tor, from the first version on.
+- A network that allows Tor.
 - The name of a Shsh server, such as `chat.example.com`. The person who runs it gives it to you. Both people have to use the same one. If you do not have one, you can [run your own](docs/DEPLOY.md) (guide in Spanish).
 
 ## Install
@@ -45,7 +45,7 @@ Next to your messages, `✓` means that the server has it and `✓✓` that it r
 
 **How do I open it again?** From the same folder, with `./shsh`, or `.\shsh.exe` on Windows. It only asks for the password.
 
-**It does not connect.** Check the name of the server with the person who runs it. The first version will not work on networks that block Tor either. Messages you write in the meantime are sent when the connection comes back.
+**It does not connect.** Check the name of the server with the person who runs it. If it is right, your network may block Tor: try another one. Messages you write in the meantime are sent when the connection comes back.
 
 **Where is my data?** Encrypted, in a folder of your user:
 
@@ -95,7 +95,7 @@ flowchart LR
 
 - **Messages** are encrypted on your device with Olm, the double ratchet protocol, through [`vodozemac`](https://github.com/matrix-org/vodozemac). The private keys never leave it.
 - **Mailboxes** will take the place of names in the first version. Each conversation will use two, one per person, without telling the server whose they are. The username will be only for finding each other the first time.
-- **Tor** also comes with the first version, inside the program, through [`arti-client`](https://docs.rs/arti-client). It will hide your IP address from the server.
+- **Tor** is inside the program, through [`arti-client`](https://docs.rs/arti-client), and hides your IP address from the server.
 - **The server** keeps the encrypted messages until the other person receives them, or for 7 days.
 - **Your device** keeps the chats encrypted with XChaCha20-Poly1305. Your password protects the key through Argon2id.
 
@@ -106,7 +106,7 @@ flowchart LR
 | `shsh-client` | The terminal application, `shsh` |
 | `shsh-server` | The server, `shsh-server` |
 
-To know more, in Spanish: [threat model](docs/THREAT_MODEL.md), [protocol](docs/PROTOCOL.md), [privacy design of the first version](docs/PRIVACY_DESIGN.md), [security review](docs/SECURITY_REVIEW.md) and [running a server](docs/DEPLOY.md).
+To know more, in Spanish: [threat model](docs/THREAT_MODEL.md), [protocol](docs/PROTOCOL.md), [security review](docs/SECURITY_REVIEW.md) and [running a server](docs/DEPLOY.md).
 
 ## Security limits
 
@@ -123,7 +123,7 @@ This is what the server will see in the first version:
 | Size of the messages | Only in steps |
 | Whether a message is a deletion order | Yes |
 
-- **Your internet provider** will see that you use Tor, but not which server you connect to.
+- **Your internet provider** sees that you use Tor, but not which server you connect to.
 - **Timing gives clues.** A malicious server can compare when an account connects with when certain mailboxes are used. If there are only two accounts, it is obvious who talks to whom.
 - **Comparing the code matters.** Without that step, a malicious server could pass for the other person on first contact.
 - **Deleting is a request.** On the other person's device it is not guaranteed: a modified program can ignore it, and it does not reach screenshots, copies or backups.
@@ -136,7 +136,7 @@ If you find a security flaw, follow the steps in [`SECURITY.md`](SECURITY.md).
 
 ## Build from source
 
-Today's code still connects directly, without Tor or mailboxes: the server sees your IP address and which account writes to which.
+Today's code already uses Tor, but not the mailboxes yet: the server sees which account writes to which.
 
 You need [Rust](https://rustup.rs) and a C compiler.
 

@@ -2,7 +2,7 @@
 
 **Una charla de a dos, en sobre cerrado.**
 
-Shsh es un chat para dos personas con cifrado de extremo a extremo, que funciona por completo en la terminal. El servidor lleva los mensajes, pero no puede leerlos. La primera versión, que llega próximamente, va a conectarse por Tor para que tampoco vea tu dirección IP. Para Linux, macOS y Windows.
+Shsh es un chat para dos personas con cifrado de extremo a extremo, que funciona por completo en la terminal. El servidor lleva los mensajes, pero no puede leerlos. Se conecta por Tor, así que tampoco ve tu dirección IP. Próximamente para Linux, macOS y Windows.
 
 [Página web](https://devmathiux.github.io/shsh/) · [Instalar](#instalar) · [Primer mensaje](#enviar-el-primer-mensaje) · [Comandos](#comandos) · [Límites](#límites-de-seguridad) · [Read this in English](README.en.md)
 
@@ -11,7 +11,7 @@ Shsh es un chat para dos personas con cifrado de extremo a extremo, que funciona
 ## Qué podés hacer
 
 - **Escribirle a alguien aunque no esté conectado.** El mensaje cifrado espera en el servidor hasta 7 días.
-- **Conectarte por Tor sin instalar nada aparte.** Llega con la primera versión, dentro del programa y siempre activo.
+- **Conectarte por Tor sin instalar nada aparte.** Va dentro del programa y está siempre activo.
 - **Borrar para los dos** un mensaje, un chat o todo, o hacer que los mensajes venzan solos.
 - **Chatear sin guardar nada en el disco**, con el modo temporal.
 - **Comprobar con quién hablás**, comparando un código de 60 dígitos.
@@ -21,7 +21,7 @@ Shsh es un chat para dos personas con cifrado de extremo a extremo, que funciona
 ## Qué necesitás
 
 - Una terminal. En Windows, usá *Terminal* o *PowerShell*.
-- Una red que permita usar Tor, desde la primera versión.
+- Una red que permita usar Tor.
 - El nombre de un servidor de Shsh, por ejemplo `chat.ejemplo.com`. Te lo da quien lo administra. Las dos personas tienen que usar el mismo. Si no tienen uno, pueden [levantar el suyo](docs/DEPLOY.md).
 
 ## Instalar
@@ -45,7 +45,7 @@ Junto a tus mensajes, `✓` significa que el servidor lo tiene y `✓✓` que ll
 
 **¿Cómo lo abro de nuevo?** Desde la misma carpeta, con `./shsh`, o `.\shsh.exe` en Windows. Te pide solo la contraseña.
 
-**No se conecta.** Revisá el nombre del servidor con quien lo administra. La primera versión tampoco va a funcionar en redes que bloquean Tor. Los mensajes que escribas mientras tanto se envían cuando vuelva la conexión.
+**No se conecta.** Revisá el nombre del servidor con quien lo administra. Si está bien, puede que tu red bloquee Tor: probá con otra. Los mensajes que escribas mientras tanto se envían cuando vuelva la conexión.
 
 **¿Dónde quedan mis datos?** Cifrados, en una carpeta de tu usuario:
 
@@ -95,7 +95,7 @@ flowchart LR
 
 - **Los mensajes** se cifran en tu equipo con Olm, el protocolo de doble trinquete, mediante [`vodozemac`](https://github.com/matrix-org/vodozemac). Las claves privadas nunca salen de ahí.
 - **Los buzones** van a reemplazar a los nombres en la primera versión. Cada conversación usará dos, uno por persona, sin decirle al servidor de quién son. El nombre de usuario servirá solo para encontrarse la primera vez.
-- **Tor** también llega con la primera versión, dentro del programa, mediante [`arti-client`](https://docs.rs/arti-client). Va a ocultar tu dirección IP al servidor.
+- **Tor** va dentro del programa, mediante [`arti-client`](https://docs.rs/arti-client), y oculta tu dirección IP al servidor.
 - **El servidor** guarda los mensajes cifrados hasta que la otra persona los recibe, o 7 días.
 - **Tu equipo** guarda los chats cifrados con XChaCha20-Poly1305. La clave se protege con tu contraseña mediante Argon2id.
 
@@ -106,7 +106,7 @@ flowchart LR
 | `shsh-client` | La aplicación de terminal, `shsh` |
 | `shsh-server` | El servidor, `shsh-server` |
 
-Para saber más: [modelo de amenazas](docs/THREAT_MODEL.md), [protocolo](docs/PROTOCOL.md), [diseño de privacidad de la primera versión](docs/PRIVACY_DESIGN.md), [revisión de seguridad](docs/SECURITY_REVIEW.md) y [servidor propio](docs/DEPLOY.md).
+Para saber más: [modelo de amenazas](docs/THREAT_MODEL.md), [protocolo](docs/PROTOCOL.md), [revisión de seguridad](docs/SECURITY_REVIEW.md) y [servidor propio](docs/DEPLOY.md).
 
 ## Límites de seguridad
 
@@ -123,7 +123,7 @@ Esto es lo que va a ver el servidor en la primera versión:
 | Tamaño de los mensajes | Solo por escalones |
 | Si un mensaje es una orden de borrado | Sí |
 
-- **Tu proveedor de internet** va a ver que usás Tor, pero no a qué servidor te conectás.
+- **Tu proveedor de internet** ve que usás Tor, pero no a qué servidor te conectás.
 - **Los horarios dan pistas.** Un servidor malicioso puede comparar cuándo se conecta una cuenta y cuándo se usan ciertos buzones. Si hay solo dos cuentas, es obvio quién habla con quién.
 - **Comparar el código importa.** Sin ese paso, un servidor malicioso podría hacerse pasar por la otra persona en el primer contacto.
 - **Borrar es un pedido.** En el equipo de la otra persona no está garantizado: un programa modificado puede ignorarlo, y no alcanza a capturas, copias ni backups.
@@ -136,7 +136,7 @@ Si encontrás una falla de seguridad, seguí los pasos de [`SECURITY.md`](SECURI
 
 ## Compilar desde el código
 
-El código de hoy todavía se conecta directo, sin Tor ni buzones: el servidor ve tu dirección IP y qué cuenta le escribe a cuál.
+El código de hoy ya usa Tor, pero todavía no los buzones: el servidor ve qué cuenta le escribe a cuál.
 
 Hace falta [Rust](https://rustup.rs) y un compilador de C.
 
