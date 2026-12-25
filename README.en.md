@@ -1,0 +1,165 @@
+# Shsh
+
+One-to-one chat with end-to-end encryption that runs entirely in the terminal. For Linux, macOS and Windows.
+
+[Leer en español](README.md)
+
+![Two people chat with Shsh, and one deletes a message for both](docs/images/demo.gif)
+
+> [!WARNING]
+> **Before you use it, keep in mind that:**
+>
+> - It is an educational project without an external audit. **It is not suitable for high-risk communications.**
+> - The server cannot read messages, but it can see IP addresses, usernames, times and who talks to whom.
+> - Deletion on the other person's device is not guaranteed.
+> - An infected device can read everything.
+> - Without the password there is no way to recover your data.
+
+## What you need
+
+- A terminal. On Windows, use *Terminal* or *PowerShell*.
+- The name of a Shsh server, such as `chat.example.com`. The person who runs it gives it to you. Both people have to use the same one. If you do not have one, you can [run your own](docs/DEPLOY.md) (guide in Spanish).
+
+## Install
+
+The programs are on the [releases](https://github.com/devMathiuX/shsh/releases/latest) page. Open the terminal and copy the commands for your system.
+
+### Linux
+
+For x86-64 computers with a distribution from 2022 or later.
+
+```sh
+curl -LO https://github.com/devMathiuX/shsh/releases/latest/download/shsh-linux-x86_64.tar.gz
+curl -LO https://github.com/devMathiuX/shsh/releases/latest/download/SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS
+tar -xzf shsh-linux-x86_64.tar.gz
+./shsh
+```
+
+### macOS
+
+For computers with an Apple chip. If yours has an Intel processor, change `aarch64` to `x86_64`.
+
+```sh
+curl -LO https://github.com/devMathiuX/shsh/releases/latest/download/shsh-macos-aarch64.tar.gz
+curl -LO https://github.com/devMathiuX/shsh/releases/latest/download/SHA256SUMS
+shasum -a 256 --check --ignore-missing SHA256SUMS
+tar -xzf shsh-macos-aarch64.tar.gz
+./shsh
+```
+
+### Windows
+
+In PowerShell:
+
+```powershell
+Invoke-WebRequest https://github.com/devMathiuX/shsh/releases/latest/download/shsh-windows-x86_64.zip -OutFile shsh-windows-x86_64.zip
+Invoke-WebRequest https://github.com/devMathiuX/shsh/releases/latest/download/SHA256SUMS -OutFile SHA256SUMS
+(Get-FileHash shsh-windows-x86_64.zip).Hash.ToLower()
+Select-String windows SHA256SUMS
+Expand-Archive shsh-windows-x86_64.zip -DestinationPath .
+.\shsh.exe
+```
+
+The two long codes that appear have to be the same.
+
+### The SHA-256 checksum
+
+On Linux and macOS it has to say `OK`. **If it says anything else, or if the codes differ on Windows, do not open the program** and download it again.
+
+The checksum detects a damaged download. It does not prove who made the program, because it is on the same page. The programs are not signed: if you download them with the browser, macOS and Windows may show a warning.
+
+## Send your first message
+
+1. Open Shsh. Choose the language and type the name of the server.
+2. Choose your username and a password. The program suggests a phrase, which you can use with `Tab`. Write it down before going on, because it asks for it again. **Keep it safe: it cannot be recovered.**
+3. Type `/add` and the name of the other person, for example `/add felipe`.
+4. The other person sees your request, opens it with `Enter`, chooses *Accept* and confirms with `Enter`.
+5. Open the chat with `Enter`, type your message and send it with `Enter`.
+6. Both of you type `/verify` and compare the code some other way, such as a call. If it is the same, press `C`. That is how you check that the server did not hand out false keys.
+
+Next to your messages, `✓` means that the server has it and `✓✓` that it reached the other device.
+
+## Commands
+
+All of them work in both languages. `/` opens the menu.
+
+| English | Spanish | Effect |
+|---|---|---|
+| `/add <username>` | `/agregar` | Sends a contact request |
+| `/verify` | `/verificar` | Shows the verification code |
+| `/delete <n>` | `/borrar` | Deletes a message for both, by its number |
+| `/clear` | `/vaciar` | Deletes the current chat for both |
+| `/expire <time\|off>` | `/autoborrar` | New messages expire for both: `30s`, `10m`, `2h` |
+| `/temporary` | `/temporal` | Turns the chat that is not saved on or off |
+| `/lock` | `/bloquear` | Locks the application |
+| `/autolock <minutes>` | `/autobloqueo` | Changes how long it waits without use before locking |
+| `/block` | `/bloquear-contacto` | Rejects messages from a contact |
+| `/unblock` | `/desbloquear-contacto` | Accepts them again |
+| `/delete-all` | `/borrar-todo` | Clears every chat for both |
+| `/delete-account` | `/eliminar-cuenta` | Deletes the account, keys and data |
+| `/language <es\|en>` | `/idioma` | Changes the language |
+| `/help` | `/ayuda` | Shows the help |
+| `/quit` | `/salir` | Closes the application |
+
+## How it works
+
+```mermaid
+flowchart LR
+    A["Ana: shsh"] -- "encrypted message, over TLS" --> S["shsh-server"]
+    S -- "the same encrypted message" --> B["Beto: shsh"]
+    A --- DA[("encrypted database")]
+    B --- DB[("encrypted database")]
+```
+
+- **Messages** are encrypted on your device with Olm, the double ratchet protocol, through [`vodozemac`](https://github.com/matrix-org/vodozemac). The private keys never leave it.
+- **The server** keeps the encrypted messages until the other person receives them, or for 7 days.
+- **Your device** keeps the chats encrypted with XChaCha20-Poly1305. Your password protects the key through Argon2id.
+
+| Crate | Contents |
+|---|---|
+| `shsh-proto` | Protocol messages and their format |
+| `shsh-core` | Encryption, storage and logic, without an interface |
+| `shsh-client` | The terminal application, `shsh` |
+| `shsh-server` | The server, `shsh-server` |
+
+To know more, in Spanish: [threat model](docs/THREAT_MODEL.md), [protocol](docs/PROTOCOL.md), [security review](docs/SECURITY_REVIEW.md) and [running a server](docs/DEPLOY.md).
+
+## Security limits
+
+- **Comparing the code matters.** Without that step, a malicious server could pass for the other person on first contact.
+- **Deleting is a request.** A modified program can ignore it, and it does not reach screenshots, copies or backups.
+- **The password is the only defense** if somebody copies your files. A weak one can be guessed.
+- **While the application is open**, whoever uses your device can read and write. Lock it with `/lock`.
+- **It is one account per device.** There are no backups and no support for several devices.
+
+If you find a security flaw, follow the steps in [`SECURITY.md`](SECURITY.md).
+
+## Build from source
+
+You need [Rust](https://rustup.rs) and a C compiler.
+
+```sh
+git clone https://github.com/devMathiuX/shsh
+cd shsh
+cargo build --release --locked
+./target/release/shsh
+```
+
+To try it without a public server, build without `--release`. Only that version accepts a connection without TLS, and only to your own device:
+
+```sh
+cargo build --locked
+SHSH_SERVER_NAME=localhost:8080 ./target/debug/shsh-server
+```
+
+In two other terminals, with `localhost:8080` as the server:
+
+```sh
+./target/debug/shsh --data-dir /tmp/ana
+./target/debug/shsh --data-dir /tmp/beto
+```
+
+## License
+
+[MIT](LICENSE)
