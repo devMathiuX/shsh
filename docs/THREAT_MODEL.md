@@ -1,8 +1,8 @@
-# Modelo de amenazas de Psst
+# Modelo de amenazas de Shsh
 
 Estado: borrador para aprobación. Alcance: versión 1.
 
-Psst protege el contenido de los mensajes entre dos personas que compararon su código de verificación, aunque el servidor sea malicioso. No oculta quién habla con quién, y no protege un equipo infectado.
+Shsh protege el contenido de los mensajes entre dos personas que compararon su código de verificación, aunque el servidor sea malicioso. No oculta quién habla con quién, y no protege un equipo infectado.
 
 Es un proyecto educativo sin auditoría externa. No es apto para comunicaciones de alto riesgo.
 
@@ -65,7 +65,7 @@ Es el atacante principal del diseño. Puede ver toda la cola y alterar cualquier
 
 - La base está cifrada con una clave aleatoria, protegida por la contraseña mediante Argon2id.
 - La resistencia depende de la contraseña: una débil se puede adivinar probando sin conexión.
-- **Queda expuesto:** la existencia de Psst, el tamaño de los archivos, la cantidad de registros y las fechas de modificación.
+- **Queda expuesto:** la existencia de Shsh, el tamaño de los archivos, la cantidad de registros y las fechas de modificación.
 
 ### A6. Persona frente al equipo encendido
 
@@ -129,7 +129,7 @@ Que el servidor oficial no guarde algo no impide que uno modificado lo haga.
 
 - Software malicioso, registradores de teclas o un sistema operativo comprometido
 - Anonimato frente al servidor o a la red
-- Negación plausible y ocultar que se usa Psst
+- Negación plausible y ocultar que se usa Shsh
 - Ataques físicos avanzados contra la memoria
 - Coacción para revelar la contraseña
 - Disponibilidad frente a un servidor que decide no funcionar

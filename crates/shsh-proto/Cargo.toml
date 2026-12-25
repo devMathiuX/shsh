@@ -1,6 +1,6 @@
 [package]
-name = "psst-proto"
-description = "Wire protocol types and serialization for Psst"
+name = "shsh-proto"
+description = "Wire protocol types and serialization for Shsh"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

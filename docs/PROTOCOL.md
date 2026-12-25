@@ -1,4 +1,4 @@
-# Protocolo de Psst
+# Protocolo de Shsh
 
 Estado: borrador para aprobación. Versión del protocolo: 1.
 
@@ -39,12 +39,12 @@ Cada campo lleva delante su longitud, en 2 bytes big-endian. Los enteros van en 
 
 | Dominio | Campos |
 |---|---|
-| `psst/v1/register` | servidor, usuario, desafío, clave Ed25519, clave Curve25519 |
-| `psst/v1/login` | servidor, usuario, desafío |
-| `psst/v1/delete-account` | servidor, usuario, desafío |
-| `psst/v1/identity` | servidor, usuario, clave Ed25519, clave Curve25519 |
-| `psst/v1/one-time-key` | servidor, usuario, clave Curve25519 |
-| `psst/v1/fallback-key` | servidor, usuario, clave Curve25519 |
+| `shsh/v1/register` | servidor, usuario, desafío, clave Ed25519, clave Curve25519 |
+| `shsh/v1/login` | servidor, usuario, desafío |
+| `shsh/v1/delete-account` | servidor, usuario, desafío |
+| `shsh/v1/identity` | servidor, usuario, clave Ed25519, clave Curve25519 |
+| `shsh/v1/one-time-key` | servidor, usuario, clave Curve25519 |
+| `shsh/v1/fallback-key` | servidor, usuario, clave Curve25519 |
 
 **Servidor** es el nombre de host en minúsculas, con el puerto si no es 443. El cliente firma el nombre al que se conectó y el servidor lo compara con el de su configuración.
 
@@ -119,7 +119,7 @@ La primera identidad válida de un contacto queda fijada. Si después aparece ot
 ### Código de verificación
 
 1. Ordenar a los dos participantes por los bytes de su nombre de usuario.
-2. Calcular SHA-512 sobre el dominio `psst/v1/verification-code` y los campos usuario, clave Ed25519 y clave Curve25519 de cada uno, con el formato de la sección 2.
+2. Calcular SHA-512 sobre el dominio `shsh/v1/verification-code` y los campos usuario, clave Ed25519 y clave Curve25519 de cada uno, con el formato de la sección 2.
 3. Tomar los primeros 60 bytes en 12 bloques de 5. Leer cada bloque como entero big-endian, calcular el resto de dividir por 100000 y mostrarlo con 5 dígitos.
 
 El resultado son 60 dígitos, iguales en ambos equipos. La marca «verificado» se guarda solo cuando la persona confirma que los comparó.
@@ -273,7 +273,7 @@ En la versión 1 un cambio de clave no ocurre en el uso normal, así que indica 
 
 Sin conexión, el cliente avisa y no continúa sin permiso explícito.
 
-El hash es HMAC-SHA-256 sobre `psst/v1/deleted-username`, un byte cero y el nombre. La clave es un secreto del servidor guardado fuera de la base. Si la base tiene nombres eliminados y falta esa clave, el servidor no arranca.
+El hash es HMAC-SHA-256 sobre `shsh/v1/deleted-username`, un byte cero y el nombre. La clave es un secreto del servidor guardado fuera de la base. Si la base tiene nombres eliminados y falta esa clave, el servidor no arranca.
 
 ## 10. Datos y límites del servidor
 

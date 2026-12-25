@@ -1,12 +1,8 @@
 [package]
-name = "psst-client"
-description = "Terminal client for Psst"
+name = "shsh-server"
+description = "Relay server for Shsh"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
-
-[[bin]]
-name = "psst"
-path = "src/main.rs"

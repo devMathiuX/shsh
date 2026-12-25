@@ -1,6 +1,6 @@
 [package]
-name = "psst-server"
-description = "Relay server for Psst"
+name = "shsh-core"
+description = "Encryption, storage and application logic for Shsh"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

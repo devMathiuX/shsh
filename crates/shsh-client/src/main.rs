@@ -1,4 +1,4 @@
-//! Terminal client for Psst.
+//! Terminal client for Shsh.
 
 #![forbid(unsafe_code)]
 

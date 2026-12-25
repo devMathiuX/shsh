@@ -3,17 +3,17 @@
 version = 4
 
 [[package]]
-name = "psst-client"
+name = "shsh-client"
 version = "0.1.0"
 
 [[package]]
-name = "psst-core"
+name = "shsh-core"
 version = "0.1.0"
 
 [[package]]
-name = "psst-proto"
+name = "shsh-proto"
 version = "0.1.0"
 
 [[package]]
-name = "psst-server"
+name = "shsh-server"
 version = "0.1.0"

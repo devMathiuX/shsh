@@ -1,4 +1,4 @@
-//! Relay server for Psst.
+//! Relay server for Shsh.
 
 #![forbid(unsafe_code)]
 
