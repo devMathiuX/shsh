@@ -4,17 +4,15 @@
 use std::{path::PathBuf, time::Duration};
 
 use futures_util::{SinkExt, StreamExt};
-use shsh_core::{
-    contacts::Introduction,
-    identity::{Purpose, VerifiedIdentity},
-    profile::{Incoming, Outgoing, Profile},
-    receiving::Received,
-};
+use shsh_core::{identity::Purpose, mailbox::hash_permit, profile::Profile};
 use shsh_proto::{
-    KeyKind, SignedIdentity, SignedKey,
-    content::Body,
+    KeyKind, Signature, SignedKey,
+    mailbox::{LETTER_SIZES, MailboxId, SEAL_OVERHEAD, Secret},
     names::{ServerName, Username},
-    transport::{ClientFrame, ClientMessage, ErrorCode, ServerFrame, ServerMessage},
+    signing,
+    transport::{
+        ClientFrame, ClientMessage, ErrorCode, PROTOCOL_VERSION, ServerFrame, ServerMessage,
+    },
 };
 use shsh_server::{
     Server,
@@ -26,6 +24,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message as WsMessage,
 };
+use vodozemac::Ed25519SecretKey;
 
 pub const START_MS: u64 = 1_800_000_000_000;
 pub const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -52,10 +51,14 @@ pub fn relaxed_limits() -> Limits {
         period_secs: 1,
     };
     Limits {
-        connections_per_ip: plenty,
-        registrations_per_ip: plenty,
+        new_connections: plenty,
+        new_accounts: plenty,
+        new_mailboxes: plenty,
         frames_per_connection: plenty,
-        messages_per_account: plenty,
+        lookups_per_account: plenty,
+        one_time_keys_per_account: plenty,
+        requests_per_account: plenty,
+        writes_per_mailbox: plenty,
         ..Limits::default()
     }
 }
@@ -65,7 +68,6 @@ pub fn config(folder: &TempDir, limits: Limits) -> Config {
         server_name: server_name(),
         database: folder.path().join("server.db"),
         secret_file: folder.path().join("names.key"),
-        trusted_proxies: Vec::new(),
         limits,
     }
 }
@@ -112,7 +114,7 @@ impl TestServer {
     }
 
     pub async fn connect(&self) -> Connection {
-        let url = format!("ws://{}/v1/ws", self.address);
+        let url = format!("ws://{}/v2/ws", self.address);
         let (socket, _) = connect_async(url).await.unwrap();
         Connection {
             socket,
@@ -125,12 +127,12 @@ impl TestServer {
     pub async fn greet(&self) -> (Connection, [u8; 32]) {
         let mut connection = self.connect().await;
         let hello = ClientMessage::ClientHello {
-            min_version: 1,
-            max_version: 1,
+            min_version: PROTOCOL_VERSION,
+            max_version: PROTOCOL_VERSION,
         };
         match connection.ask(hello).await {
             ServerMessage::ServerHello {
-                version: 1,
+                version: PROTOCOL_VERSION,
                 challenge,
             } => (connection, challenge),
             other => panic!("unexpected answer: {other:?}"),
@@ -213,19 +215,21 @@ impl Connection {
             Some(ServerMessage::Deliver {
                 queue_id,
                 delivery_id,
-                sender,
-                olm_type,
-                ciphertext,
+                ..
             }) => Delivery {
                 queue_id,
-                incoming: Incoming {
-                    delivery_id,
-                    sender,
-                    olm_type,
-                    ciphertext,
-                },
+                delivery_id,
             },
             other => panic!("not a delivery: {other:?}"),
+        }
+    }
+
+    /// Asks for a key of an account, on a connection that says nothing about who asks.
+    pub async fn claim(&mut self, username: &Username) -> SignedKey {
+        let username = username.clone();
+        match self.ask(ClientMessage::ClaimKey { username }).await {
+            ServerMessage::ClaimedKey { key, .. } => key,
+            other => panic!("unexpected answer: {other:?}"),
         }
     }
 
@@ -240,7 +244,7 @@ impl Connection {
 
 pub struct Delivery {
     pub queue_id: u64,
-    pub incoming: Incoming,
+    pub delivery_id: [u8; 16],
 }
 
 /// A person with a local profile and, most of the time, a connection.
@@ -305,9 +309,14 @@ impl Client {
     pub async fn publish_keys(&mut self, count: usize) {
         let one_time = self.profile.generate_one_time_keys(count).unwrap();
         let fallback = Some(self.profile.rotate_fallback_key().unwrap());
+        let sealing = Some(self.profile.sealing_key().unwrap());
         let answer = self
             .connection
-            .ask(ClientMessage::PublishKeys { one_time, fallback })
+            .ask(ClientMessage::PublishKeys {
+                one_time,
+                fallback,
+                sealing,
+            })
             .await;
         assert!(matches!(answer, ServerMessage::KeysPublished { .. }));
         self.profile.confirm_fallback_key(0).unwrap();
@@ -319,65 +328,6 @@ impl Client {
         let login = login_message(&mut self.profile, &challenge);
         let answer = self.connection.ask(login).await;
         assert!(matches!(answer, ServerMessage::Authenticated { .. }));
-    }
-
-    pub async fn claim(&mut self, username: &Username) -> (SignedIdentity, SignedKey) {
-        let username = username.clone();
-        match self
-            .connection
-            .ask(ClientMessage::ClaimKey { username })
-            .await
-        {
-            ServerMessage::ClaimedKey { identity, key } => (identity, key),
-            other => panic!("unexpected answer: {other:?}"),
-        }
-    }
-
-    /// Learns the contact's identity from the server and starts a session.
-    pub async fn add(&mut self, username: &Username) {
-        let (identity, key) = self.claim(username).await;
-        let identity = VerifiedIdentity::check(&identity, &server_name()).unwrap();
-        self.profile
-            .pin_contact(&identity, Introduction::Accepted)
-            .unwrap();
-        self.profile
-            .start_session(username, &identity.verify_key(&key).unwrap())
-            .unwrap();
-    }
-
-    pub async fn pin(&mut self, username: &Username) {
-        let request = ClientMessage::GetIdentity {
-            username: username.clone(),
-        };
-        let ServerMessage::Identity(identity) = self.connection.ask(request).await else {
-            panic!("no identity");
-        };
-        let identity = VerifiedIdentity::check(&identity, &server_name()).unwrap();
-        self.profile
-            .pin_contact(&identity, Introduction::Accepted)
-            .unwrap();
-    }
-
-    pub fn write(&mut self, to: &Username, text: &str) -> Outgoing {
-        self.profile.send_text(to, text.into(), START_MS).unwrap()
-    }
-
-    pub async fn send(&mut self, message: &Outgoing) -> ServerMessage {
-        self.connection.ask(send_message(message, false)).await
-    }
-
-    /// Receives, stores and acknowledges the next message, and returns its text.
-    pub async fn read_text(&mut self) -> String {
-        let delivery = self.connection.next_delivery().await;
-        let received = self.profile.receive(&delivery.incoming, START_MS).unwrap();
-        self.connection.ack(delivery.queue_id).await;
-        match received {
-            Received::New(envelope) => match envelope.body {
-                Body::Text { text, .. } => text.as_str().to_owned(),
-                body => panic!("not a text: {body:?}"),
-            },
-            other => panic!("not a new message: {other:?}"),
-        }
     }
 
     pub async fn delete_account(&mut self) -> ServerMessage {
@@ -394,24 +344,104 @@ impl Client {
     }
 }
 
-pub fn send_message(message: &Outgoing, persistent: bool) -> ClientMessage {
-    ClientMessage::Send {
-        delivery_id: message.delivery_id,
-        recipient: message.recipient.clone(),
-        persistent,
-        olm_type: message.olm_type,
-        ciphertext: message.ciphertext.clone(),
+/// A mailbox, with the keys of its owner and the permit of whoever writes to it.
+pub struct Mailbox {
+    pub id: MailboxId,
+    key: Ed25519SecretKey,
+    pub permit: Secret,
+}
+
+impl Mailbox {
+    pub fn new(id: u8) -> Self {
+        Self {
+            id: [id; 16],
+            key: Ed25519SecretKey::from_slice(&[id; 32]),
+            permit: Secret([id; 32]),
+        }
+    }
+
+    pub fn read_key(&self) -> [u8; 32] {
+        *self.key.public_key().as_bytes()
+    }
+
+    fn sign(&self, domain: &str, challenge: &[u8; 32], more: &[&[u8]]) -> Signature {
+        let server = server_name();
+        let mut fields: Vec<&[u8]> = vec![server.as_str().as_bytes(), &self.id, challenge];
+        fields.extend(more);
+        let bytes = signing::encode(domain, &fields).unwrap();
+        Signature(self.key.sign(&bytes).to_bytes())
+    }
+
+    pub fn create(&self, challenge: &[u8; 32]) -> ClientMessage {
+        let (read_key, permit_hash) = (self.read_key(), hash_permit(&self.permit));
+        ClientMessage::CreateMailbox {
+            mailbox: self.id,
+            read_key,
+            permit_hash,
+            challenge_signature: self.sign(
+                signing::CREATE_MAILBOX,
+                challenge,
+                &[&read_key, &permit_hash],
+            ),
+        }
+    }
+
+    pub fn open(&self, challenge: &[u8; 32]) -> ClientMessage {
+        ClientMessage::OpenMailbox {
+            mailbox: self.id,
+            challenge_signature: self.sign(signing::OPEN_MAILBOX, challenge, &[]),
+        }
+    }
+
+    pub fn delete(&self, challenge: &[u8; 32]) -> ClientMessage {
+        ClientMessage::DeleteMailbox {
+            mailbox: self.id,
+            challenge_signature: self.sign(signing::DELETE_MAILBOX, challenge, &[]),
+        }
+    }
+
+    /// A letter the server cannot tell from a real one.
+    pub fn write(&self, id: u8, persistent: bool) -> ClientMessage {
+        ClientMessage::Write {
+            mailbox: self.id,
+            permit: self.permit.clone(),
+            delivery_id: [id; 16],
+            persistent,
+            sealed: sealed(id),
+        }
+    }
+
+    /// Creates it and leaves it open.
+    pub async fn created(server: &TestServer, id: u8) -> (Self, Connection) {
+        let mailbox = Self::new(id);
+        let (mut connection, challenge) = server.greet().await;
+        assert_eq!(
+            connection.ask(mailbox.create(&challenge)).await,
+            ServerMessage::MailboxOpened
+        );
+        (mailbox, connection)
+    }
+
+    pub async fn opened(&self, server: &TestServer) -> Connection {
+        let (mut connection, challenge) = server.greet().await;
+        assert_eq!(
+            connection.ask(self.open(&challenge)).await,
+            ServerMessage::MailboxOpened
+        );
+        connection
     }
 }
 
-/// A message the server cannot tell from a real one.
-pub fn opaque(to: &Username, id: u8, persistent: bool) -> ClientMessage {
-    ClientMessage::Send {
+/// Bytes with the size of a sealed letter.
+pub fn sealed(id: u8) -> Vec<u8> {
+    vec![id; LETTER_SIZES[0] + SEAL_OVERHEAD]
+}
+
+pub fn request(to: &Username, id: u8) -> ClientMessage {
+    ClientMessage::SendRequest {
+        username: to.clone(),
         delivery_id: [id; 16],
-        recipient: to.clone(),
-        persistent,
-        olm_type: 1,
-        ciphertext: vec![id; 320],
+        sealed: sealed(id),
     }
 }
 

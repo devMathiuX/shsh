@@ -2,7 +2,6 @@
 
 #![forbid(unsafe_code)]
 
-mod address;
 pub mod clock;
 pub mod config;
 mod connection;

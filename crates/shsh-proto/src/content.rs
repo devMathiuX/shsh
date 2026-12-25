@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-use crate::{IdentityKeys, names::Username};
+use crate::{IdentityKeys, mailbox::MailboxAddress, names::Username};
 
 pub const CONTENT_VERSION: u8 = 1;
 pub const MAX_TEXT_LEN: usize = 4096;
@@ -55,8 +55,13 @@ impl fmt::Debug for Text {
 /// `postcard` identifies variants by position: only append, never reorder.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Body {
-    ContactRequest,
-    ContactAccept,
+    /// With the mailbox to answer to.
+    ContactRequest {
+        mailbox: MailboxAddress,
+    },
+    ContactAccept {
+        mailbox: MailboxAddress,
+    },
     Text {
         text: Text,
         expires_after_secs: Option<u32>,
@@ -92,7 +97,15 @@ pub enum Body {
 
 impl Body {
     /// Whether the server keeps it until the recipient collects it, however long it takes.
+    ///
+    /// Besides the orders, that is needed for an acceptance: without the mailbox that it
+    /// carries, the messages that come after could not be answered.
     pub fn is_persistent(&self) -> bool {
+        self.is_order() || matches!(self, Self::ContactAccept { .. })
+    }
+
+    /// Whether it asks to delete something.
+    pub fn is_order(&self) -> bool {
         matches!(
             self,
             Self::DeleteMessage { .. } | Self::ClearChat { .. } | Self::AccountDeleted { .. }
@@ -195,6 +208,7 @@ impl Envelope {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mailbox::Secret;
 
     fn envelope(body: Body) -> Envelope {
         Envelope {
@@ -209,6 +223,14 @@ mod tests {
         }
     }
 
+    fn mailbox() -> MailboxAddress {
+        MailboxAddress {
+            id: [6; 16],
+            permit: Secret([7; 32]),
+            sealing_key: [8; 32],
+        }
+    }
+
     fn text(value: &str) -> Body {
         Body::Text {
             text: value.into(),
@@ -220,8 +242,8 @@ mod tests {
     #[test]
     fn round_trips_every_body() {
         let bodies = [
-            Body::ContactRequest,
-            Body::ContactAccept,
+            Body::ContactRequest { mailbox: mailbox() },
+            Body::ContactAccept { mailbox: mailbox() },
             text("hola"),
             Body::Receipt {
                 message_ids: vec![[9; 16]; MAX_IDS],

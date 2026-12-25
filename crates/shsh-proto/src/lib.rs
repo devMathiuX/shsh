@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod content;
+pub mod mailbox;
 pub mod names;
 pub mod signing;
 pub mod transport;
@@ -60,6 +61,13 @@ pub enum KeyKind {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedKey {
     pub kind: KeyKind,
+    pub key: [u8; 32],
+    pub signature: Signature,
+}
+
+/// The key that contact requests for an account are sealed with, as published.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedSealingKey {
     pub key: [u8; 32],
     pub signature: Signature,
 }

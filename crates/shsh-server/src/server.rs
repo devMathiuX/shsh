@@ -1,6 +1,5 @@
 use std::{
     fs, io,
-    net::{IpAddr, SocketAddr},
     path::Path,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
@@ -8,16 +7,15 @@ use std::{
 
 use axum::{
     Router,
-    extract::{ConnectInfo, State, WebSocketUpgrade},
-    http::{HeaderMap, StatusCode},
+    extract::{State, WebSocketUpgrade},
+    http::StatusCode,
     response::{IntoResponse, Response},
     routing::get,
 };
 use shsh_proto::transport::MAX_FRAME_LEN;
-use tokio::net::TcpListener;
+use tokio::{net::TcpListener, sync::Semaphore};
 
 use crate::{
-    address::client_address,
     clock::Clock,
     config::Config,
     connection,
@@ -26,6 +24,8 @@ use crate::{
     limits::{Limiter, Subject},
 };
 
+/// Frames are small. The default size costs 128 KiB for each connection.
+const READ_BUFFER: usize = 4096;
 const CLEANING_PERIOD: Duration = Duration::from_secs(60);
 
 #[derive(Debug, thiserror::Error)]
@@ -52,6 +52,8 @@ pub(crate) struct Shared {
     pub clock: Clock,
     pub limiter: Limiter,
     pub hub: Hub,
+    /// How many more connections can be open.
+    room: Arc<Semaphore>,
     database: Mutex<Database>,
 }
 
@@ -65,7 +67,9 @@ impl Server {
             fs::remove_file(&config.secret_file).map_err(StartError::SecretFile)?;
             return Err(StartError::MissingSecret);
         }
+        let room = usize::try_from(config.limits.open_connections).unwrap_or(usize::MAX);
         Ok(Self(Arc::new(Shared {
+            room: Arc::new(Semaphore::new(room.min(Semaphore::MAX_PERMITS))),
             config,
             clock,
             limiter: Limiter::default(),
@@ -81,13 +85,10 @@ impl Server {
         shutdown: impl Future<Output = ()> + Send + 'static,
     ) -> io::Result<()> {
         let cleaner = tokio::spawn(clean_periodically(self.clone()));
-        let router = Router::new().route("/v1/ws", get(accept)).with_state(self);
-        let result = axum::serve(
-            listener,
-            router.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .with_graceful_shutdown(shutdown)
-        .await;
+        let router = Router::new().route("/v2/ws", get(accept)).with_state(self);
+        let result = axum::serve(listener, router)
+            .with_graceful_shutdown(shutdown)
+            .await;
         cleaner.abort();
         result
     }
@@ -123,27 +124,28 @@ impl Shared {
     }
 }
 
-async fn accept(
-    State(server): State<Server>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    upgrade: WebSocketUpgrade,
-) -> Response {
+async fn accept(State(server): State<Server>, upgrade: WebSocketUpgrade) -> Response {
     let shared = server.0;
-    let address: IpAddr = client_address(peer.ip(), &headers, &shared.config.trusted_proxies);
     let allowed = shared.limiter.take(
-        Subject::Connections(address),
-        shared.config.limits.connections_per_ip,
+        Subject::NewConnections,
+        shared.config.limits.new_connections,
         shared.clock.now_ms(),
     );
     if allowed.is_err() {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     }
+    let Ok(place) = Arc::clone(&shared.room).try_acquire_owned() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
 
     upgrade
+        .read_buffer_size(READ_BUFFER)
         .max_message_size(MAX_FRAME_LEN)
         .max_frame_size(MAX_FRAME_LEN)
-        .on_upgrade(move |socket| connection::serve(socket, shared, address))
+        .on_upgrade(async move |socket| {
+            connection::serve(socket, shared).await;
+            drop(place);
+        })
 }
 
 async fn clean_periodically(server: Server) {

@@ -2,13 +2,13 @@
 
 mod common;
 
-use std::{path::PathBuf, time::Duration};
+use std::{collections::HashMap, path::PathBuf, time::Duration};
 
 use common::{PASSWORD, TestServer, now_ms};
 use futures_util::{SinkExt, StreamExt};
 use shsh_core::{
     contacts::Status,
-    engine::{Engine, Event, Notice},
+    engine::{Action, Engine, Event, LinkId, Notice, Schedule},
     profile::{Delivery, Profile},
 };
 use shsh_proto::{
@@ -25,10 +25,12 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungsten
 const PATIENCE: Duration = Duration::from_secs(30);
 const WEEK_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 
+type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Cut {
-    /// Only the connection ends.
-    Connection,
+    /// Only the connections end.
+    Connections,
     /// The program ends too, and only what reached the disk remains.
     Program,
 }
@@ -36,7 +38,7 @@ enum Cut {
 struct Device {
     name: Username,
     engine: Option<Engine>,
-    socket: Option<WebSocketStream<MaybeTlsStream<TcpStream>>>,
+    sockets: HashMap<LinkId, Socket>,
     address: String,
     /// Frames, in either direction, until the cut.
     cut: Option<(usize, Cut)>,
@@ -56,9 +58,9 @@ impl Device {
         let profile = Profile::create(&path, &PASSWORD.into(), server_name, name.clone()).unwrap();
         Self {
             name,
-            engine: Some(Engine::new(profile)),
-            socket: None,
-            address: format!("ws://{}/v1/ws", server.name),
+            engine: Some(Engine::with_schedule(profile, Schedule::AT_ONCE)),
+            sockets: HashMap::new(),
+            address: format!("ws://{}/v2/ws", server.name),
             cut: None,
             damage_next: false,
             notices: Vec::new(),
@@ -80,8 +82,12 @@ impl Device {
     }
 
     fn disconnect(&mut self) {
-        self.socket = None;
-        self.engine().disconnected();
+        let now = self.now();
+        for (link, _) in self.sockets.drain().collect::<Vec<_>>() {
+            self.engine().closed(link, now).unwrap();
+        }
+        // There is no need to really wait before connecting again.
+        self.ahead_ms += 60_000;
     }
 
     /// Whether this frame gets through. If it does not, everything ends here.
@@ -94,7 +100,7 @@ impl Device {
                 if cut == Cut::Program {
                     self.engine = None;
                     let profile = Profile::open(&self.path(), &PASSWORD.into()).unwrap();
-                    self.engine = Some(Engine::new(profile));
+                    self.engine = Some(Engine::with_schedule(profile, Schedule::AT_ONCE));
                 }
                 false
             }
@@ -106,34 +112,61 @@ impl Device {
         }
     }
 
-    /// Sends what is ready and processes what arrives soon.
+    /// Does what the engine asks for and processes what arrives soon.
     async fn step(&mut self) {
-        if self.socket.is_none() {
-            self.socket = Some(connect_async(&self.address).await.unwrap().0);
-            self.engine().connected();
+        let now = self.now();
+        let is_due = self.engine().wake_at_ms().is_some_and(|at| at <= now);
+        // The application does it every second, or when there is something to do.
+        if is_due || self.sockets.is_empty() {
+            self.engine().tick(now).unwrap();
         }
-        while let Some(mut frame) = self.engine().next_frame() {
-            if self.damage_next {
-                frame = self.damage(&frame);
+        while let Some(action) = self.engine().next_action() {
+            match action {
+                Action::Open(link) => {
+                    let socket = connect_async(&self.address).await.unwrap().0;
+                    self.sockets.insert(link, socket);
+                    self.engine().opened(link, now).unwrap();
+                }
+                Action::Close(link) => {
+                    self.sockets.remove(&link);
+                }
+                Action::Send(link, mut frame) => {
+                    if self.damage_next {
+                        frame = self.damage(&frame);
+                    }
+                    if !self.passes() {
+                        return;
+                    }
+                    // It could be for one that was just cut.
+                    let Some(socket) = self.sockets.get_mut(&link) else {
+                        continue;
+                    };
+                    // The server may have ended it, and then reading says so.
+                    let _ = socket.send(Message::Binary(frame.into())).await;
+                }
             }
-            if !self.passes() {
-                return;
-            }
-            let socket = self.socket.as_mut().unwrap();
-            socket.send(Message::Binary(frame.into())).await.unwrap();
         }
-        let next = self.socket.as_mut().unwrap().next();
-        if let Ok(message) = timeout(Duration::from_millis(5), next).await {
+        let links: Vec<_> = self.sockets.keys().copied().collect();
+        for link in links {
+            let Some(socket) = self.sockets.get_mut(&link) else {
+                continue;
+            };
+            let Ok(message) = timeout(Duration::from_millis(2), socket.next()).await else {
+                continue;
+            };
             let frame = match message {
                 Some(Ok(Message::Binary(frame))) => frame,
-                Some(Ok(Message::Ping(_))) => return,
-                _ => return self.disconnect(),
+                Some(Ok(Message::Ping(_))) => continue,
+                _ => {
+                    self.sockets.remove(&link);
+                    self.engine().closed(link, now).unwrap();
+                    continue;
+                }
             };
             if !self.passes() {
                 return;
             }
-            let now = self.now();
-            self.engine().receive(&frame, now).unwrap();
+            self.engine().receive(link, &frame, now).unwrap();
         }
         while let Some(event) = self.engine().next_event() {
             if let Event::Notice(notice) = event {
@@ -144,9 +177,9 @@ impl Device {
 
     fn damage(&mut self, frame: &[u8]) -> Vec<u8> {
         let mut frame = ClientFrame::decode(frame).unwrap();
-        if let ClientMessage::Send { ciphertext, .. } = &mut frame.message {
-            let middle = ciphertext.len() / 2;
-            ciphertext[middle] ^= 1;
+        if let ClientMessage::Write { sealed, .. } = &mut frame.message {
+            let middle = sealed.len() / 2;
+            sealed[middle] ^= 1;
             self.damage_next = false;
         }
         frame.encode().unwrap()
@@ -210,7 +243,7 @@ async fn ana_and_beto(server: &TestServer) -> (Device, Device) {
     (ana, beto)
 }
 
-/// Ana's connection ends after 0 frames, after 1, after 2, and so on until the whole
+/// Ana's connections end after 0 frames, after 1, after 2, and so on until the whole
 /// conversation fits. That covers every stage of signing in, sending and receiving.
 async fn messages_arrive_once_with(cut: Cut) {
     let server = TestServer::start().await;
@@ -237,7 +270,7 @@ async fn messages_arrive_once_with(cut: Cut) {
         assert_eq!(ana.texts(&beto_name, true), from_ana);
         if ana.cut.take().is_some() {
             println!("{cut:?}: {frames} stages");
-            // Hello, access, four messages, their answers and the receipts.
+            // Greetings, access, four messages, their answers and the receipts.
             assert!(frames > 15);
             break;
         }
@@ -247,8 +280,8 @@ async fn messages_arrive_once_with(cut: Cut) {
 }
 
 #[tokio::test]
-async fn messages_arrive_once_after_losing_the_connection_at_every_stage() {
-    messages_arrive_once_with(Cut::Connection).await;
+async fn messages_arrive_once_after_losing_the_connections_at_every_stage() {
+    messages_arrive_once_with(Cut::Connections).await;
 }
 
 #[tokio::test]

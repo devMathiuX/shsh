@@ -4588,6 +4588,7 @@ dependencies = [
  "argon2",
  "chacha20poly1305",
  "getrandom 0.4.4",
+ "hpke",
  "postcard",
  "proptest",
  "rusqlite",
@@ -4631,6 +4632,7 @@ dependencies = [
  "thiserror 2.0.24",
  "tokio",
  "tokio-tungstenite 0.30.0",
+ "vodozemac",
 ]
 
 [[package]]

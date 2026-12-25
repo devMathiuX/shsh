@@ -1,4 +1,4 @@
-//! Which accounts are connected, so new messages reach them right away.
+//! Who is reading now, so that what arrives reaches them right away.
 
 use std::{
     collections::HashMap,
@@ -8,7 +8,7 @@ use std::{
     },
 };
 
-use shsh_proto::names::Username;
+use shsh_proto::{mailbox::MailboxId, names::Username};
 use tokio::sync::mpsc;
 
 /// Losing an event is harmless when the channel is full: the ones already in it make the
@@ -21,6 +21,14 @@ pub enum Event {
     KeysLow(u32),
 }
 
+/// Something that one connection at a time can read.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Inbox {
+    /// The contact requests of an account.
+    Requests(Username),
+    Mailbox(MailboxId),
+}
+
 struct Entry {
     id: u64,
     events: mpsc::Sender<Event>,
@@ -29,32 +37,32 @@ struct Entry {
 #[derive(Default)]
 pub struct Hub {
     next_id: AtomicU64,
-    connected: Mutex<HashMap<Username, Entry>>,
+    connected: Mutex<HashMap<Inbox, Entry>>,
 }
 
 impl Hub {
     /// Registers a connection. The channel of the one it replaces, if any, gets closed.
-    pub fn connect(&self, username: &Username) -> (u64, mpsc::Receiver<Event>) {
+    pub fn connect(&self, inbox: &Inbox) -> (u64, mpsc::Receiver<Event>) {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (events, receiver) = mpsc::channel(CAPACITY);
-        self.lock().insert(username.clone(), Entry { id, events });
+        self.lock().insert(inbox.clone(), Entry { id, events });
         (id, receiver)
     }
 
-    pub fn disconnect(&self, username: &Username, id: u64) {
+    pub fn disconnect(&self, inbox: &Inbox, id: u64) {
         let mut connected = self.lock();
-        if connected.get(username).is_some_and(|entry| entry.id == id) {
-            connected.remove(username);
+        if connected.get(inbox).is_some_and(|entry| entry.id == id) {
+            connected.remove(inbox);
         }
     }
 
-    pub fn notify(&self, username: &Username, event: Event) {
-        if let Some(entry) = self.lock().get(username) {
+    pub fn notify(&self, inbox: &Inbox, event: Event) {
+        if let Some(entry) = self.lock().get(inbox) {
             let _ = entry.events.try_send(event);
         }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<Username, Entry>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<Inbox, Entry>> {
         self.connected
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

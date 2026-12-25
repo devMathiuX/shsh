@@ -12,6 +12,7 @@ use std::{
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{Terminal, backend::TestBackend};
+use rusqlite::types::ValueRef;
 use shsh_client::{app::App, files::Files};
 use shsh_server::{
     Server,
@@ -58,6 +59,39 @@ impl TestServer {
         connection.query_row(query, [], |row| row.get(0)).unwrap()
     }
 
+    /// Everything that a table has, one value after another.
+    pub fn dump(&self, table: &str) -> Vec<u8> {
+        self.values(table).concat()
+    }
+
+    /// The keys, signatures and identifiers of a table.
+    pub fn blobs(&self, table: &str) -> Vec<Vec<u8>> {
+        let mut values = self.values(table);
+        values.retain(|value| value.len() >= 16);
+        values
+    }
+
+    fn values(&self, table: &str) -> Vec<Vec<u8>> {
+        let path = self.folder.path().join("server.db");
+        let connection = rusqlite::Connection::open(path).unwrap();
+        let mut statement = connection
+            .prepare(&format!("SELECT * FROM {table}"))
+            .unwrap();
+        let columns = statement.column_count();
+        let mut rows = statement.query([]).unwrap();
+        let mut values = Vec::new();
+        while let Some(row) = rows.next().unwrap() {
+            values.extend(
+                (0..columns).map(|column| match row.get_ref(column).unwrap() {
+                    ValueRef::Text(value) | ValueRef::Blob(value) => value.to_vec(),
+                    ValueRef::Integer(value) => value.to_string().into_bytes(),
+                    ValueRef::Null | ValueRef::Real(_) => Vec::new(),
+                }),
+            );
+        }
+        values
+    }
+
     fn start_with(clock: Clock) -> Self {
         let mut server = Self {
             clock,
@@ -102,11 +136,10 @@ impl TestServer {
             server_name: self.name.parse().unwrap(),
             database: self.folder.path().join("server.db"),
             secret_file: self.folder.path().join("names.key"),
-            trusted_proxies: Vec::new(),
             limits: Limits {
-                connections_per_ip: plenty,
-                messages_per_account: plenty,
+                new_connections: plenty,
                 frames_per_connection: plenty,
+                writes_per_mailbox: plenty,
                 ..Limits::default()
             },
         };
@@ -243,6 +276,20 @@ impl Person {
         };
         if timeout(PATIENCE, wait).await.is_err() {
             panic!("«{text}» did not appear:\n{}", self.screen());
+        }
+    }
+
+    /// Waits until the server has everything that this person wrote. The first message
+    /// needs a connection to the mailbox of the contact.
+    pub async fn sent(&mut self) {
+        let wait = async {
+            while self.words().contains("… vos") {
+                let event = self.app.next_link_event().await;
+                self.app.link_event(event);
+            }
+        };
+        if timeout(PATIENCE, wait).await.is_err() {
+            panic!("it was not sent:\n{}", self.screen());
         }
     }
 

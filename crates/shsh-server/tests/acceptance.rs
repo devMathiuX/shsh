@@ -4,7 +4,7 @@ mod common;
 
 use std::collections::HashSet;
 
-use common::{Client, TestServer, error, login_message, name, new_profile, opaque, server_name};
+use common::{Client, Mailbox, TestServer, error, login_message, name, new_profile, server_name};
 use shsh_core::identity::Purpose;
 use shsh_proto::transport::{ClientMessage, ErrorCode, ServerMessage};
 
@@ -58,26 +58,26 @@ async fn a_challenge_that_was_used_or_signed_by_another_key_is_rejected() {
 }
 
 #[tokio::test]
-async fn nobody_can_read_or_acknowledge_the_queue_of_another_user() {
+async fn nobody_can_read_or_acknowledge_the_mailbox_of_another_person() {
     let server = TestServer::start().await;
-    let mut ana = Client::new(&server, "ana").await;
-    let mut beto = Client::new(&server, "beto").await;
-    let mut eva = Client::new(&server, "eva").await;
+    let (beto, mut reader) = Mailbox::created(&server, 1).await;
+    let (_, mut eva) = Mailbox::created(&server, 2).await;
 
-    let sent = ana.connection.ask(opaque(&beto.name, 1, false)).await;
+    let (mut writer, _) = server.greet().await;
+    let sent = writer.ask(beto.write(1, false)).await;
     assert_eq!(sent, ServerMessage::Accepted);
-    let delivery = beto.connection.next_delivery().await;
-    assert!(eva.connection.is_quiet().await, "Eva must not receive it");
+    let delivery = reader.next_delivery().await;
+    assert!(eva.is_quiet().await, "Eva must not receive it");
 
     // Eva even knows the right identifier.
-    eva.connection.ack(delivery.queue_id).await;
-    assert_eq!(server.count("SELECT count(*) FROM queue"), 1);
-    beto.log_in(&server).await;
-    let again = beto.connection.next_delivery().await;
+    eva.ack(delivery.queue_id).await;
+    assert_eq!(server.count("SELECT count(*) FROM letters"), 1);
+    let mut reader = beto.opened(&server).await;
+    let again = reader.next_delivery().await;
     assert_eq!(again.queue_id, delivery.queue_id);
 
-    beto.connection.ack(delivery.queue_id).await;
-    assert_eq!(server.count("SELECT count(*) FROM queue"), 0);
+    reader.ack(delivery.queue_id).await;
+    assert_eq!(server.count("SELECT count(*) FROM letters"), 0);
 }
 
 #[tokio::test]
@@ -86,13 +86,13 @@ async fn two_clients_never_receive_the_same_one_time_key() {
     let beto = Client::new(&server, "beto").await;
 
     let mut tasks = Vec::new();
-    for client in ["ana", "eva", "leo"] {
-        let mut client = Client::new(&server, client).await;
+    for _ in 0..3 {
+        let (mut connection, _) = server.greet().await;
         let beto = beto.name.clone();
         tasks.push(tokio::spawn(async move {
             let mut keys = Vec::new();
             for _ in 0..12 {
-                keys.push(client.claim(&beto).await.1);
+                keys.push(connection.claim(&beto).await);
             }
             keys
         }));
@@ -112,14 +112,14 @@ async fn two_clients_never_receive_the_same_one_time_key() {
 #[tokio::test]
 async fn an_acknowledged_message_disappears_from_the_database() {
     let server = TestServer::start().await;
-    let mut ana = Client::new(&server, "ana").await;
-    let mut beto = Client::new(&server, "beto").await;
-    ana.connection.ask(opaque(&beto.name, 0xA7, false)).await;
+    let (mailbox, mut reader) = Mailbox::created(&server, 1).await;
+    let (mut writer, _) = server.greet().await;
+    writer.ask(mailbox.write(0xA7, false)).await;
     assert!(server.stores(&[0xA7; 100]));
 
-    let delivery = beto.connection.next_delivery().await;
-    beto.connection.ack(delivery.queue_id).await;
-    assert_eq!(server.count("SELECT count(*) FROM queue"), 0);
+    let delivery = reader.next_delivery().await;
+    reader.ack(delivery.queue_id).await;
+    assert_eq!(server.count("SELECT count(*) FROM letters"), 0);
 
     // The server does this by itself every minute.
     server.server.clean().await.unwrap();

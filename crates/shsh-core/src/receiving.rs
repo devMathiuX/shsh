@@ -21,7 +21,7 @@ use crate::{
 /// The result of a delivery. It can be acknowledged to the server, except where noted.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Received {
-    New(Envelope),
+    New(Box<Envelope>),
     Duplicate,
     /// It was not possible to decrypt it, or it did not come from who it claims.
     Unreadable,
@@ -235,28 +235,35 @@ fn apply(
         return Ok(Received::Discarded);
     }
     match (contact.status(), &envelope.body) {
-        (Status::Accepted, Body::ContactRequest) => {
+        (Status::Accepted, Body::ContactRequest { .. }) => {
             // They did not get the first answer.
+            let mailbox = contact.own_mailbox()?;
             let to = (contact_id, &mut *contact);
-            match send(records, me, to, Body::ContactAccept, now_ms) {
+            match send(records, me, to, Body::ContactAccept { mailbox }, now_ms) {
                 Ok(_) | Err(Error::SendWindowFull) => {}
                 Err(error) => return Err(error),
             }
         }
         (Status::Accepted, _) => {}
-        (Status::RequestSent, Body::ContactAccept | Body::ContactRequest | Body::Text { .. }) => {
+        (
+            Status::RequestSent,
+            Body::ContactAccept { .. } | Body::ContactRequest { .. } | Body::Text { .. },
+        ) => {
             contact.introduction = Introduction::Accepted;
         }
-        (Status::RequestReceived, Body::ContactRequest) => {}
+        (Status::RequestReceived, Body::ContactRequest { .. }) => {}
         // Neither blocking someone nor what the server says about their identity changes
         // what happens to older messages. Only the pinned identity gets this far.
         (Status::Blocked | Status::KeyChanged, body)
-            if body.is_persistent()
+            if body.is_order()
                 || matches!(body, Body::Receipt { .. } | Body::DeletionApplied { .. }) => {}
         _ => return Ok(Received::Discarded),
     }
 
     match &envelope.body {
+        Body::ContactRequest { mailbox } | Body::ContactAccept { mailbox } => {
+            contact.address = Some(mailbox.clone());
+        }
         Body::Text { .. } => contact.receipts_due.push(envelope.message_id),
         Body::Receipt { message_ids } => {
             for id in message_ids {
@@ -301,7 +308,7 @@ fn apply(
             records.insert_message(contact_id, &envelope.message_id, &message)?;
         }
     }
-    Ok(Received::New(envelope))
+    Ok(Received::New(Box::new(envelope)))
 }
 
 enum Decrypted {

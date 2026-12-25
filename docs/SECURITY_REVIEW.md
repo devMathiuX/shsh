@@ -2,6 +2,8 @@
 
 Fecha: 25 de diciembre de 2026. Alcance: los cuatro crates, el despliegue del servidor y la integración continua, contra [`THREAT_MODEL.md`](THREAT_MODEL.md).
 
+El mismo día se agregaron Tor y los buzones anónimos (versión 2 del protocolo). Los hallazgos son de la versión anterior; la revisión por atacante y el fuzzing están al día.
+
 La hizo el mismo autor del código. **No reemplaza una auditoría externa.**
 
 ## Resultado
@@ -63,13 +65,13 @@ También se limitó a 100 la lista de confirmaciones que se le deben a un contac
 
 | Atacante | Qué se revisó | Evidencia |
 |---|---|---|
-| A1, red | TLS sin opción para desactivarlo; `ws://` solo en desarrollo y hacia el mismo equipo | `only_a_local_server_in_development_goes_without_tls`, `an_untrusted_certificate_ends_the_connection` |
-| A2, servidor | Toda clave se verifica antes de usarse; un cambio de identidad bloquea el envío; ninguna respuesta causa una falla local | Objetivo `hostile_server`, `a_changed_identity_blocks_sending_until_the_new_code_is_compared` |
+| A1, red | Nada se conecta sin Tor; TLS sin opción para desactivarlo; `ws://` solo en desarrollo y hacia el mismo equipo | `without_tor_nothing_connects`, `only_a_local_server_in_development_goes_without_tls`, `an_untrusted_certificate_ends_the_connection` |
+| A2, servidor | Toda clave se verifica antes de usarse; un cambio de identidad bloquea el envío; ninguna respuesta causa una falla local; no se guarda quién habla con quién y ninguna conexión sirve para dos cosas | Objetivo `hostile_server`, `the_server_does_not_store_who_talks_to_whom`, `a_connection_is_for_one_thing_only`, `a_changed_identity_blocks_sending_until_the_new_code_is_compared` |
 | A3, contacto | Texto limpio antes de mostrarse; las órdenes solo afectan su propio chat | Objetivos `hostile_contact` y `text_filter` |
-| A4, desconocido | Solo se acepta una solicitud; límites por cuenta, dirección y par | `a_stranger_can_only_send_a_request`, `limits_apply_to_accounts_and_addresses`, `queues_have_a_maximum_size` |
+| A4, desconocido | Solo se acepta una solicitud; nadie escribe en un buzón sin su permiso; límites por cuenta, por buzón y en total | `a_stranger_can_only_send_a_request`, `a_mailbox_obeys_only_its_own_keys`, `limits_apply_to_accounts_and_mailboxes`, `queues_have_a_maximum_size` |
 | A5, archivos copiados | Cada registro se cifra con su tipo y sus ID como datos autenticados; permisos exclusivos del usuario | `known_texts_do_not_appear_in_the_data_files`, `only_the_owner_can_read_the_data_files` |
 | A6, equipo encendido | Al bloquear se cierran la conexión y la base, y se descartan las claves | `the_automatic_lock_hides_the_chat_and_asks_for_the_password` y búsqueda en la memoria del proceso (Fase 4) |
-| A7, base del servidor | Solo guarda lo que dice la tabla del modelo; al eliminar una cuenta queda el hash del nombre y sus órdenes | `deleting_an_account_leaves_only_its_orders_and_the_hash_of_its_name` |
+| A7, base del servidor | Solo guarda lo que dice la tabla del modelo; al eliminar una cuenta queda el hash del nombre; el permiso de un buzón no se guarda | `deleting_an_account_leaves_only_the_hash_of_its_name`, `the_permit_is_not_stored` |
 
 Además:
 
@@ -89,6 +91,8 @@ Cada objetivo corrió 30 minutos sin fallos con el código corregido.
 | `text_filter` | Limpieza del texto y división en líneas | 29 millones |
 | `hostile_contact` | Un contacto que cifra lo que quiere, mezclado con acciones del usuario | 86 mil |
 | `hostile_server` | Un servidor que responde cualquier cosa | 28 mil |
+
+Con la versión 2 del protocolo se volvieron a correr los dos últimos, 10 minutos cada uno y sin fallos: `hostile_contact` hizo 27 mil ejecuciones y `hostile_server`, 7 mil.
 
 Los dos últimos ejecutan muchas menos veces porque cada una usa claves y una base reales. Los cuatro primeros usan AddressSanitizer.
 

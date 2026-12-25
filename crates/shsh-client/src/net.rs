@@ -1,8 +1,9 @@
-//! The connection to the server: WebSocket over TLS, through Tor.
+//! The connections to the server: WebSocket over TLS, through Tor.
 
-use std::{io, time::Duration};
+use std::{collections::HashMap, io, time::Duration};
 
 use futures_util::{SinkExt, StreamExt};
+use shsh_core::engine::LinkId;
 use shsh_proto::{names::ServerName, transport::MAX_FRAME_LEN};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -33,8 +34,6 @@ pub enum LinkEvent {
     Frame(Vec<u8>),
     /// The last event.
     Closed(Reason),
-    /// There is no connection, and it is time to try again.
-    Retry,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,17 +48,47 @@ pub enum Reason {
     Lost,
 }
 
+/// Which connection something is about. There is no engine yet for the one that checks
+/// whether a server exists.
+pub type Owner = Option<LinkId>;
+
+/// The connections that are open, each one with its own circuit.
+pub struct Links {
+    open: HashMap<Owner, Link>,
+    report: mpsc::Sender<(Owner, LinkEvent)>,
+    events: mpsc::Receiver<(Owner, LinkEvent)>,
+}
+
 /// A connection that runs on its own. Dropping it closes it.
-pub struct Link {
+struct Link {
     frames: mpsc::UnboundedSender<Vec<u8>>,
-    events: mpsc::Receiver<LinkEvent>,
     task: JoinHandle<()>,
 }
 
-impl Link {
-    pub fn open(server: &ServerName, tor: &Tor) -> Self {
-        let (frames, to_send) = mpsc::unbounded_channel();
+impl Drop for Link {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl Default for Links {
+    fn default() -> Self {
         let (report, events) = mpsc::channel(EVENTS);
+        Self {
+            open: HashMap::new(),
+            report,
+            events,
+        }
+    }
+}
+
+impl Links {
+    pub fn open(&mut self, owner: Owner, server: &ServerName, tor: &Tor) {
+        let (frames, to_send) = mpsc::unbounded_channel();
+        let report = Report {
+            owner,
+            events: self.report.clone(),
+        };
         let (server, tor) = (server.clone(), tor.clone());
         let task = tokio::spawn(async move {
             let reason = match connect(&server, &tor, cfg!(debug_assertions)).await {
@@ -68,30 +97,52 @@ impl Link {
             };
             let _ = report.send(LinkEvent::Closed(reason)).await;
         });
-        Self {
-            frames,
-            events,
-            task,
-        }
+        self.open.insert(owner, Link { frames, task });
     }
 
     /// If the connection ended, its last event says so.
-    pub fn send(&self, frame: Vec<u8>) {
-        let _ = self.frames.send(frame);
+    pub fn send(&self, owner: Owner, frame: Vec<u8>) {
+        if let Some(link) = self.open.get(&owner) {
+            let _ = link.frames.send(frame);
+        }
     }
 
-    pub async fn next(&mut self) -> LinkEvent {
-        self.events
-            .recv()
-            .await
-            .unwrap_or(LinkEvent::Closed(Reason::Lost))
+    pub fn close(&mut self, owner: Owner) {
+        self.open.remove(&owner);
+    }
+
+    /// Closes all of them, and forgets what had arrived.
+    pub fn close_all(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Waits for something to happen in any connection. There can still be events of one
+    /// that was just closed.
+    pub async fn next(&mut self) -> (Owner, LinkEvent) {
+        match self.events.recv().await {
+            Some(event) => event,
+            // It cannot happen, because `report` keeps the channel open.
+            None => std::future::pending().await,
+        }
     }
 }
 
-impl Drop for Link {
-    fn drop(&mut self) {
-        self.task.abort();
+struct Report {
+    owner: Owner,
+    events: mpsc::Sender<(Owner, LinkEvent)>,
+}
+
+impl Report {
+    async fn send(&self, event: LinkEvent) -> Result<(), Reason> {
+        let result = self.events.send((self.owner, event)).await;
+        result.map_err(|_| Reason::Lost)
     }
+}
+
+/// Whether this server is only for development, so nobody has to be kept from relating
+/// the connections.
+pub fn is_local(server: &ServerName) -> bool {
+    is_plain(server, cfg!(debug_assertions))
 }
 
 /// Only a development build, and only on this same device, can do without TLS.
@@ -140,7 +191,7 @@ async fn greet(
     server: &ServerName,
     stream: Box<dyn Stream>,
 ) -> Result<Socket, Reason> {
-    let address = format!("{scheme}://{}/v1/ws", server.as_str());
+    let address = format!("{scheme}://{}/v2/ws", server.as_str());
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_FRAME_LEN))
         .max_frame_size(Some(MAX_FRAME_LEN));
@@ -154,7 +205,7 @@ async fn greet(
 async fn run(
     mut socket: Socket,
     mut to_send: mpsc::UnboundedReceiver<Vec<u8>>,
-    report: &mpsc::Sender<LinkEvent>,
+    report: &Report,
 ) -> Reason {
     if report.send(LinkEvent::Connected).await.is_err() {
         return Reason::Lost;

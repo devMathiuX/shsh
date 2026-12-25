@@ -5,14 +5,16 @@ mod common;
 use common::{NOW, Person, server};
 use shsh_core::{
     contacts::Introduction,
-    engine::{Engine, Event, Fault, Notice},
+    engine::{Action, Engine, Event, Fault, LinkId, Notice},
     identity::VerifiedIdentity,
     profile::Incoming,
     receiving::Received,
+    seal::{Destination, seal},
 };
 use shsh_proto::{
-    IdentityKeys, KeyKind, Signature, SignedIdentity, SignedKey,
+    IdentityKeys, KeyKind, Signature, SignedIdentity, SignedKey, SignedSealingKey,
     content::{Body, Envelope},
+    mailbox::Letter,
     signing,
     transport::{ClientFrame, ClientMessage, MAX_ACKS, ServerFrame, ServerMessage},
 };
@@ -50,25 +52,40 @@ impl Mallory {
     }
 
     fn signed_key(&self, key: [u8; 32]) -> SignedKey {
-        let server = server();
-        let fields: [&[u8]; 3] = [server.as_str().as_bytes(), b"mallory", &key];
         SignedKey {
             kind: KeyKind::OneTime,
             key,
-            signature: self.sign(signing::ONE_TIME_KEY, &fields),
+            signature: self.sign_key(signing::ONE_TIME_KEY, &key),
         }
+    }
+
+    fn sealing_key(&self, key: [u8; 32]) -> SignedSealingKey {
+        SignedSealingKey {
+            key,
+            signature: self.sign_key(signing::SEALING_KEY, &key),
+        }
+    }
+
+    fn sign_key(&self, domain: &str, key: &[u8; 32]) -> Signature {
+        self.sign(domain, &[server().as_str().as_bytes(), b"mallory", key])
     }
 }
 
-/// Answers everything until the account is online, and returns what is left to answer.
-fn go_online(engine: &mut Engine) -> Vec<ClientFrame> {
-    engine.connected();
+/// Answers what any account needs, and returns what is left to answer.
+fn go_on(engine: &mut Engine) -> Vec<(LinkId, ClientFrame)> {
     let mut left = Vec::new();
-    while let Some(frame) = engine.next_frame() {
-        let frame = ClientFrame::decode(&frame).unwrap();
+    while let Some(action) = engine.next_action() {
+        let (link, frame) = match action {
+            Action::Open(link) => {
+                engine.opened(link, NOW).unwrap();
+                continue;
+            }
+            Action::Send(link, frame) => (link, ClientFrame::decode(&frame).unwrap()),
+            Action::Close(_) => continue,
+        };
         let answer = match frame.message {
             ClientMessage::ClientHello { .. } => ServerMessage::ServerHello {
-                version: 1,
+                version: 2,
                 challenge: [7; 32],
             },
             ClientMessage::Register { .. } | ClientMessage::Login { .. } => {
@@ -77,73 +94,131 @@ fn go_online(engine: &mut Engine) -> Vec<ClientFrame> {
                     one_time_keys: 100,
                 }
             }
+            ClientMessage::PublishKeys { .. } => {
+                ServerMessage::KeysPublished { one_time_keys: 100 }
+            }
+            ClientMessage::CreateMailbox { .. } => ServerMessage::MailboxOpened,
             _ => {
-                left.push(frame);
+                left.push((link, frame));
                 continue;
             }
         };
-        answer_with(engine, frame.request_id, answer).unwrap();
+        answer_with(engine, link, frame.request_id, answer).unwrap();
     }
     left
 }
 
-fn answer_with(engine: &mut Engine, id: u32, message: ServerMessage) -> Result<(), Fault> {
+fn go_online(engine: &mut Engine) -> Vec<(LinkId, ClientFrame)> {
+    engine.tick(NOW).unwrap();
+    let left = go_on(engine);
+    assert!(engine.is_online());
+    left
+}
+
+fn answer_with(
+    engine: &mut Engine,
+    link: LinkId,
+    id: u32,
+    message: ServerMessage,
+) -> Result<(), Fault> {
     let request_id = Some(id);
     let frame = ServerFrame {
         request_id,
         message,
     };
-    engine.receive(&frame.encode().unwrap(), NOW)
+    engine.receive(link, &frame.encode().unwrap(), NOW)
+}
+
+fn warns_about(engine: &mut Engine, warning: &Notice) -> bool {
+    let mut events = std::iter::from_fn(|| engine.next_event());
+    events.any(|event| event == Event::Notice(warning.clone()))
 }
 
 #[test]
-fn a_contact_with_a_useless_key_does_not_end_the_connection() {
-    let mut ana = Person::new("ana");
+fn someone_with_useless_keys_does_not_cause_a_failure() {
     let mallory = Mallory(Account::new());
-    let identity = VerifiedIdentity::check(&mallory.identity(), &server()).unwrap();
-    ana.profile()
-        .pin_contact(&identity, Introduction::Accepted)
-        .unwrap();
+    let name = mallory.identity().username;
+    let usable = Mallory(Account::new()).0.curve25519_key().to_bytes();
+    // Well signed, but they cannot be used to agree on a secret.
+    for (key, sealing) in [([0; 32], usable), (usable, [0; 32])] {
+        let mut ana = Person::new("ana");
+        let mut engine = Engine::new(ana.profile.take().unwrap());
+        go_online(&mut engine);
+        engine.add_contact(&name, NOW).unwrap();
+        let (link, claim) = go_on(&mut engine).remove(0);
+        assert!(matches!(claim.message, ClientMessage::ClaimKey { .. }));
+        let answer = ServerMessage::ClaimedKey {
+            identity: mallory.identity(),
+            key: mallory.signed_key(key),
+            sealing: mallory.sealing_key(sealing),
+        };
+        answer_with(&mut engine, link, claim.request_id, answer).unwrap();
+        assert!(go_on(&mut engine).is_empty());
 
+        assert!(engine.is_online());
+        let warning = match key {
+            [0, ..] => Notice::InvalidIdentity(name.clone()),
+            _ => Notice::NotDelivered(name.clone()),
+        };
+        assert!(warns_about(&mut engine, &warning));
+        assert!(engine.profile().pending().unwrap().is_empty());
+    }
+}
+
+/// The server could replace the key that the requests are sealed with by its own.
+#[test]
+fn a_request_is_never_sealed_with_a_key_that_its_owner_did_not_sign() {
+    let mut mallory = Mallory(Account::new());
+    let key = mallory.0.generate_one_time_keys(1).created[0].to_bytes();
+    let mut ana = Person::new("ana");
     let mut engine = Engine::new(ana.profile.take().unwrap());
-    let requests = go_online(&mut engine);
-    let claim = requests
-        .iter()
-        .find(|frame| matches!(frame.message, ClientMessage::ClaimKey { .. }))
-        .unwrap();
+    go_online(&mut engine);
+    let name = mallory.identity().username;
+    engine.add_contact(&name, NOW).unwrap();
+    let (link, claim) = go_on(&mut engine).remove(0);
+    let mut sealing = mallory.sealing_key(key);
+    sealing.key[0] ^= 1;
     let answer = ServerMessage::ClaimedKey {
         identity: mallory.identity(),
-        // Well signed, but it cannot be used to agree on a secret.
-        key: mallory.signed_key([0; 32]),
+        key: mallory.signed_key(key),
+        sealing,
     };
-    answer_with(&mut engine, claim.request_id, answer).unwrap();
-
-    assert!(engine.is_online());
-    let warning = Notice::InvalidIdentity(identity.username().clone());
-    let mut events = std::iter::from_fn(|| engine.next_event());
-    assert!(events.any(|event| event == Event::Notice(warning.clone())));
+    answer_with(&mut engine, link, claim.request_id, answer).unwrap();
+    assert!(go_on(&mut engine).is_empty());
+    assert_eq!(engine.profile().pending().unwrap().len(), 1);
 }
 
 #[test]
 fn deliveries_that_wait_for_an_identity_do_not_use_up_the_memory() {
     let mut ana = Person::new("ana");
+    let name = ana.name.clone();
     let mut engine = Engine::new(ana.profile.take().unwrap());
+    engine.tick(NOW).unwrap();
+    let Some(Action::Open(account)) = engine.next_action() else {
+        panic!("the account did not connect");
+    };
+    engine.opened(account, NOW).unwrap();
     go_online(&mut engine);
+    let key = engine.profile().sealing_key().unwrap().key;
     // A server that never answers who the senders are.
     let mut deliver = |number: usize| {
         let mut delivery_id = [0; 16];
         delivery_id[..8].copy_from_slice(&number.to_be_bytes());
+        let letter = Letter {
+            sender: Some(format!("eva_{}", number % 3).parse().unwrap()),
+            olm_type: 0,
+            ciphertext: vec![0; 1000],
+        };
+        let here = Destination::Requests(&name);
         let frame = ServerFrame {
             request_id: None,
             message: ServerMessage::Deliver {
                 queue_id: 1,
                 delivery_id,
-                sender: format!("eva_{}", number % 3).parse().unwrap(),
-                olm_type: 0,
-                ciphertext: vec![0; 1000],
+                sealed: seal(&server(), here, &delivery_id, &key, &letter).unwrap(),
             },
         };
-        engine.receive(&frame.encode().unwrap(), NOW)
+        engine.receive(account, &frame.encode().unwrap(), NOW)
     };
     for number in 0..MAX_ACKS {
         deliver(number).unwrap();

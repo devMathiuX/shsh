@@ -1,4 +1,4 @@
-use std::{net::IpAddr, path::PathBuf};
+use std::path::PathBuf;
 
 use shsh_proto::names::ServerName;
 
@@ -9,8 +9,6 @@ pub struct Config {
     pub database: PathBuf,
     /// Key for the hashes of deleted usernames. Keep it away from database backups.
     pub secret_file: PathBuf,
-    /// Reverse proxies whose `X-Forwarded-For` header can be believed.
-    pub trusted_proxies: Vec<IpAddr>,
     pub limits: Limits,
 }
 
@@ -21,48 +19,61 @@ pub struct Rate {
     pub period_secs: u32,
 }
 
+impl Rate {
+    pub const fn per_hour(burst: u32) -> Self {
+        Self {
+            burst,
+            period_secs: 3600,
+        }
+    }
+}
+
+/// None of them depends on an address: everyone comes from Tor, whose exits are shared
+/// and easy to change.
 #[derive(Clone, Debug)]
 pub struct Limits {
-    pub connections_per_ip: Rate,
-    pub registrations_per_ip: Rate,
+    // For the whole server.
+    pub open_connections: u32,
+    pub new_connections: Rate,
+    pub new_accounts: Rate,
+    pub new_mailboxes: Rate,
+
     pub frames_per_connection: Rate,
-    pub messages_per_account: Rate,
-    pub identities_per_account: Rate,
-    pub claims_per_account: Rate,
-    pub claims_per_target: Rate,
-    pub pending_per_recipient: u32,
-    pub pending_per_pair: u32,
-    pub persistent_per_pair: u32,
-    pub persistent_per_sender: u32,
+    /// How often anyone can ask about the same account.
+    pub lookups_per_account: Rate,
+    /// Past this, whoever asks gets the fallback key.
+    pub one_time_keys_per_account: Rate,
+    pub requests_per_account: Rate,
+    pub pending_requests: u32,
+    pub writes_per_mailbox: Rate,
+    pub pending_per_mailbox: u32,
+    pub persistent_per_mailbox: u32,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        let per_hour = |burst| Rate {
-            burst,
-            period_secs: 3600,
-        };
         Self {
-            connections_per_ip: Rate {
-                burst: 20,
+            open_connections: 5000,
+            new_connections: Rate {
+                burst: 1200,
                 period_secs: 60,
             },
-            registrations_per_ip: per_hour(5),
+            new_accounts: Rate::per_hour(100),
+            new_mailboxes: Rate::per_hour(1000),
             frames_per_connection: Rate {
                 burst: 200,
                 period_secs: 4,
             },
-            messages_per_account: Rate {
+            lookups_per_account: Rate::per_hour(600),
+            one_time_keys_per_account: Rate::per_hour(60),
+            requests_per_account: Rate::per_hour(20),
+            pending_requests: 100,
+            writes_per_mailbox: Rate {
                 burst: 60,
                 period_secs: 6,
             },
-            identities_per_account: per_hour(60),
-            claims_per_account: per_hour(60),
-            claims_per_target: per_hour(60),
-            pending_per_recipient: 5000,
-            pending_per_pair: 2000,
-            persistent_per_pair: 100,
-            persistent_per_sender: 1000,
+            pending_per_mailbox: 2000,
+            persistent_per_mailbox: 100,
         }
     }
 }

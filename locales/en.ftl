@@ -66,8 +66,8 @@ danger-word = DELETE
 danger-type-word = Type { $word } to confirm
 danger-keys = Enter: continue · Esc: cancel
 leave-offline = There is no connection, so the account cannot be deleted from the server. If you go on, only the data of this device is deleted: your contacts are not told, and your name stays taken with nobody able to sign in.
-leaving-online = Telling your contacts and deleting the account…
-leaving-online-keys = Y: delete the account without waiting for the contacts that are left
+leaving-online = Telling your contacts, and deleting the mailboxes and the account…
+leaving-online-keys = Y: go on without waiting for the steps that are left
 leaving-offline = The account still has to be deleted from the server. It goes on when the connection comes back, even if you close Shsh and open it later.
 leaving-offline-keys = Y: delete only the data of this device and leave the account on the server
 

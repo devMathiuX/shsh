@@ -6,14 +6,18 @@ use hmac::{Hmac, KeyInit, Mac};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use sha2::Sha256;
 use shsh_proto::{
-    IdentityKeys, KeyKind, Signature, SignedIdentity, SignedKey, names::Username, signing,
+    IdentityKeys, KeyKind, Signature, SignedIdentity, SignedKey, SignedSealingKey,
+    mailbox::MailboxId, names::Username, signing,
 };
 
-use crate::config::Limits;
+use crate::{config::Limits, hub::Inbox};
 
-const EXPIRATION_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+const EXPIRATION_MS: u64 = 7 * DAY_MS;
+/// Nobody else can tell which mailboxes were abandoned.
+const UNOPENED_DAYS: i64 = 365;
 const MAX_STORED_KEYS: usize = 100;
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 const SCHEMA: &str = "
 CREATE TABLE accounts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -34,19 +38,37 @@ CREATE TABLE fallback_keys (
     key BLOB NOT NULL,
     signature BLOB NOT NULL
 ) STRICT;
-CREATE TABLE queue (
+CREATE TABLE sealing_keys (
+    account_id INTEGER PRIMARY KEY REFERENCES accounts (id) ON DELETE CASCADE,
+    key BLOB NOT NULL,
+    signature BLOB NOT NULL
+) STRICT;
+CREATE TABLE requests (
     position INTEGER PRIMARY KEY AUTOINCREMENT,
     queue_id BLOB NOT NULL UNIQUE,
     delivery_id BLOB NOT NULL,
-    sender TEXT NOT NULL,
-    recipient_id INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    account_id INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    received_at_ms INTEGER NOT NULL,
+    sealed BLOB NOT NULL,
+    UNIQUE (account_id, delivery_id)
+) STRICT;
+CREATE TABLE mailboxes (
+    id BLOB PRIMARY KEY,
+    read_key BLOB NOT NULL,
+    permit_hash BLOB NOT NULL,
+    opened_on_day INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+CREATE TABLE letters (
+    position INTEGER PRIMARY KEY AUTOINCREMENT,
+    queue_id BLOB NOT NULL UNIQUE,
+    delivery_id BLOB NOT NULL,
+    mailbox BLOB NOT NULL REFERENCES mailboxes (id) ON DELETE CASCADE,
     received_at_ms INTEGER NOT NULL,
     persistent INTEGER NOT NULL,
-    olm_type INTEGER NOT NULL,
-    ciphertext BLOB NOT NULL,
-    UNIQUE (sender, delivery_id)
+    sealed BLOB NOT NULL,
+    UNIQUE (mailbox, delivery_id)
 ) STRICT;
-CREATE INDEX queue_by_recipient ON queue (recipient_id, position);
+CREATE INDEX letters_by_mailbox ON letters (mailbox, position);
 CREATE TABLE deleted_usernames (
     hash BLOB PRIMARY KEY
 ) STRICT, WITHOUT ROWID;
@@ -75,34 +97,38 @@ pub struct Account {
     pub identity: SignedIdentity,
 }
 
-pub struct NewMessage {
+pub struct NewLetter {
+    pub mailbox: MailboxId,
     pub delivery_id: [u8; 16],
-    pub sender: Username,
-    pub recipient: Username,
     pub persistent: bool,
-    pub olm_type: u8,
-    pub ciphertext: Vec<u8>,
+    pub sealed: Vec<u8>,
 }
 
+/// Something that waits to be collected.
 pub struct Pending {
     pub position: i64,
     pub queue_id: u64,
     pub delivery_id: [u8; 16],
-    pub sender: Username,
-    pub olm_type: u8,
-    pub ciphertext: Vec<u8>,
+    pub sealed: Vec<u8>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Enqueued {
     Stored,
-    UnknownUser,
+    /// The account or the mailbox does not exist.
+    Unknown,
     QueueFull,
     PersistentQuota,
 }
 
-pub struct Claimed {
+/// The keys that whoever writes to an account needs.
+pub struct Published {
     pub identity: SignedIdentity,
+    pub sealing: SignedSealingKey,
+}
+
+pub struct Claimed {
+    pub published: Published,
     pub key: SignedKey,
     pub remaining: u32,
 }
@@ -192,6 +218,7 @@ impl Database {
         account_id: i64,
         one_time: &[SignedKey],
         fallback: Option<&SignedKey>,
+        sealing: Option<&SignedSealingKey>,
     ) -> Result<Option<u32>> {
         let transaction = self
             .connection
@@ -209,12 +236,23 @@ impl Database {
                 params![account_id, key.key, key.signature.0],
             )?;
         }
+        if let Some(key) = sealing {
+            transaction.execute(
+                "INSERT OR REPLACE INTO sealing_keys VALUES (?1, ?2, ?3)",
+                params![account_id, key.key, key.signature.0],
+            )?;
+        }
         let count = count_keys(&transaction, account_id)?;
         if usize::try_from(count).is_ok_and(|count| count > MAX_STORED_KEYS) {
             return Ok(None);
         }
         transaction.commit()?;
         Ok(Some(count))
+    }
+
+    /// Returns `None` if the account does not exist or never published keys.
+    pub fn published(&self, username: &Username) -> Result<Option<Published>> {
+        Ok(find_published(&self.connection, username)?.map(|(_, published)| published))
     }
 
     /// Hands out a one-time key and forgets it, or the fallback key if there are none.
@@ -228,7 +266,7 @@ impl Database {
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let Some(account) = find_account(&transaction, username)? else {
+        let Some((account_id, published)) = find_published(&transaction, username)? else {
             return Ok(None);
         };
         let one_time = if allow_one_time {
@@ -237,7 +275,7 @@ impl Database {
                     "DELETE FROM one_time_keys WHERE id =
                         (SELECT min(id) FROM one_time_keys WHERE account_id = ?1)
                      RETURNING key, signature",
-                    [account.id],
+                    [account_id],
                     |row| read_key(row, KeyKind::OneTime),
                 )
                 .optional()?
@@ -249,155 +287,241 @@ impl Database {
             None => transaction
                 .query_row(
                     "SELECT key, signature FROM fallback_keys WHERE account_id = ?1",
-                    [account.id],
+                    [account_id],
                     |row| read_key(row, KeyKind::Fallback),
                 )
                 .optional()?,
         };
-        let remaining = count_keys(&transaction, account.id)?;
+        let remaining = count_keys(&transaction, account_id)?;
         transaction.commit()?;
         Ok(key.map(|key| Claimed {
-            identity: account.identity,
+            published,
             key,
             remaining,
         }))
     }
 
-    pub fn enqueue(
+    /// Leaves a contact request for an account.
+    pub fn enqueue_request(
         &mut self,
-        message: &NewMessage,
+        username: &Username,
+        delivery_id: &[u8; 16],
+        sealed: &[u8],
         limits: &Limits,
         now_ms: u64,
     ) -> Result<Enqueued> {
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let sender = message.sender.as_str();
-        let count = |sql: &str, params: &[&dyn rusqlite::ToSql]| -> Result<u32> {
-            Ok(transaction.query_row(sql, params, |row| row.get(0))?)
+        let Some(account) = find_account(&transaction, username)? else {
+            return Ok(Enqueued::Unknown);
         };
-
-        let repeated = count(
-            "SELECT count(*) FROM queue WHERE sender = ?1 AND delivery_id = ?2",
-            &[&sender, &message.delivery_id],
+        let (pending, repeated): (u32, bool) = transaction.query_row(
+            "SELECT count(*), ifnull(max(delivery_id = ?2), 0) FROM requests
+             WHERE account_id = ?1",
+            params![account.id, delivery_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
-        if repeated > 0 {
+        if repeated {
             return Ok(Enqueued::Stored);
         }
-        let Some(recipient) = find_account(&transaction, &message.recipient)? else {
-            return Ok(Enqueued::UnknownUser);
-        };
-
-        if message.persistent {
-            let from_sender = count(
-                "SELECT count(*) FROM queue WHERE sender = ?1 AND persistent",
-                &[&sender],
-            )?;
-            let in_pair = count(
-                "SELECT count(*) FROM queue
-                 WHERE sender = ?1 AND persistent AND recipient_id = ?2",
-                &[&sender, &recipient.id],
-            )?;
-            if from_sender >= limits.persistent_per_sender || in_pair >= limits.persistent_per_pair
-            {
-                return Ok(Enqueued::PersistentQuota);
-            }
-        }
-        let for_recipient = count(
-            "SELECT count(*) FROM queue WHERE recipient_id = ?1",
-            &[&recipient.id],
-        )?;
-        let in_pair = count(
-            "SELECT count(*) FROM queue WHERE recipient_id = ?1 AND sender = ?2",
-            &[&recipient.id, &sender],
-        )?;
-        if for_recipient >= limits.pending_per_recipient || in_pair >= limits.pending_per_pair {
+        if pending >= limits.pending_requests {
             return Ok(Enqueued::QueueFull);
         }
-
-        // Random, so it does not reveal how many messages go through the server.
-        let mut queue_id = [0; 8];
-        getrandom::fill(&mut queue_id).map_err(|_| DatabaseError::Random)?;
         transaction.execute(
-            "INSERT INTO queue (queue_id, delivery_id, sender, recipient_id, received_at_ms,
-                                persistent, olm_type, ciphertext)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO requests (queue_id, delivery_id, account_id, received_at_ms, sealed)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
-                queue_id,
-                message.delivery_id,
-                sender,
-                recipient.id,
+                new_queue_id()?,
+                delivery_id,
+                account.id,
                 to_sql_time(now_ms),
-                message.persistent,
-                message.olm_type,
-                message.ciphertext
+                sealed
             ],
         )?;
         transaction.commit()?;
         Ok(Enqueued::Stored)
     }
 
-    /// Messages for one account after `position`, in the order they arrived.
+    /// Returns `false` if there is another mailbox with that name. Creating the same one
+    /// again succeeds, in case the first answer was lost.
+    pub fn create_mailbox(
+        &mut self,
+        id: &MailboxId,
+        read_key: &[u8; 32],
+        permit_hash: &[u8; 32],
+        now_ms: u64,
+    ) -> Result<bool> {
+        self.connection.execute(
+            "INSERT OR IGNORE INTO mailboxes VALUES (?1, ?2, ?3, ?4)",
+            params![id, read_key, permit_hash, day(now_ms)],
+        )?;
+        Ok(self.connection.query_row(
+            "SELECT read_key = ?2 AND permit_hash = ?3 FROM mailboxes WHERE id = ?1",
+            params![id, read_key, permit_hash],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// The key that its owner signs with, if the mailbox exists.
+    pub fn read_key(&self, id: &MailboxId) -> Result<Option<[u8; 32]>> {
+        self.mailbox_column("read_key", id)
+    }
+
+    /// The hash of the permit to write in a mailbox, if it exists.
+    pub fn permit_hash(&self, id: &MailboxId) -> Result<Option<[u8; 32]>> {
+        self.mailbox_column("permit_hash", id)
+    }
+
+    fn mailbox_column(&self, column: &str, id: &MailboxId) -> Result<Option<[u8; 32]>> {
+        let sql = format!("SELECT {column} FROM mailboxes WHERE id = ?1");
+        Ok(self
+            .connection
+            .query_row(&sql, [id], |row| row.get(0))
+            .optional()?)
+    }
+
+    /// Only the day is kept, because it only matters whether a year went by.
+    pub fn note_opened(&mut self, id: &MailboxId, now_ms: u64) -> Result<()> {
+        self.connection.execute(
+            "UPDATE mailboxes SET opened_on_day = ?2 WHERE id = ?1 AND opened_on_day <> ?2",
+            params![id, day(now_ms)],
+        )?;
+        Ok(())
+    }
+
+    /// Deletes a mailbox with everything in it.
+    pub fn delete_mailbox(&mut self, id: &MailboxId) -> Result<()> {
+        self.connection
+            .execute("DELETE FROM mailboxes WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Leaves a letter in a mailbox. Whoever calls it checked the permit.
+    pub fn enqueue(
+        &mut self,
+        letter: &NewLetter,
+        limits: &Limits,
+        now_ms: u64,
+    ) -> Result<Enqueued> {
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mailbox = &letter.mailbox;
+        let count = |sql: &str, params: &[&dyn rusqlite::ToSql]| -> Result<u32> {
+            Ok(transaction.query_row(sql, params, |row| row.get(0))?)
+        };
+        let exists = count("SELECT count(*) FROM mailboxes WHERE id = ?1", &[mailbox])?;
+        if exists == 0 {
+            return Ok(Enqueued::Unknown);
+        }
+        let repeated = count(
+            "SELECT count(*) FROM letters WHERE mailbox = ?1 AND delivery_id = ?2",
+            &[mailbox, &letter.delivery_id],
+        )?;
+        if repeated > 0 {
+            return Ok(Enqueued::Stored);
+        }
+        // They are counted apart, so that a full mailbox still gets the deletion orders.
+        let pending = count(
+            "SELECT count(*) FROM letters WHERE mailbox = ?1 AND persistent = ?2",
+            &[mailbox, &letter.persistent],
+        )?;
+        if letter.persistent && pending >= limits.persistent_per_mailbox {
+            return Ok(Enqueued::PersistentQuota);
+        }
+        if !letter.persistent && pending >= limits.pending_per_mailbox {
+            return Ok(Enqueued::QueueFull);
+        }
+        transaction.execute(
+            "INSERT INTO letters (queue_id, delivery_id, mailbox, received_at_ms, persistent,
+                                  sealed)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                new_queue_id()?,
+                letter.delivery_id,
+                mailbox,
+                to_sql_time(now_ms),
+                letter.persistent,
+                letter.sealed
+            ],
+        )?;
+        transaction.commit()?;
+        Ok(Enqueued::Stored)
+    }
+
+    /// What waits in an inbox after `position`, in the order it arrived.
     pub fn pending(
         &self,
-        account_id: i64,
+        inbox: &Inbox,
         position: i64,
         limit: usize,
         now_ms: u64,
     ) -> Result<Vec<Pending>> {
-        let mut statement = self.connection.prepare(
-            "SELECT position, queue_id, delivery_id, sender, olm_type, ciphertext FROM queue
-             WHERE recipient_id = ?1 AND position > ?2 AND (persistent OR received_at_ms > ?3)
-             ORDER BY position LIMIT ?4",
-        )?;
+        let (sql, owner): (_, &dyn rusqlite::ToSql) = match inbox {
+            Inbox::Requests(username) => (
+                "SELECT position, queue_id, delivery_id, sealed FROM requests
+                 WHERE account_id = (SELECT id FROM accounts WHERE username = ?1)
+                     AND position > ?2 AND received_at_ms > ?3
+                 ORDER BY position LIMIT ?4",
+                &username.as_str(),
+            ),
+            Inbox::Mailbox(id) => (
+                "SELECT position, queue_id, delivery_id, sealed FROM letters
+                 WHERE mailbox = ?1
+                     AND position > ?2 AND (persistent OR received_at_ms > ?3)
+                 ORDER BY position LIMIT ?4",
+                id,
+            ),
+        };
+        let mut statement = self.connection.prepare(sql)?;
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let rows = statement.query_map(
-            params![
-                account_id,
-                position,
-                expired_before(now_ms),
-                i64::try_from(limit).unwrap_or(i64::MAX)
-            ],
+            params![owner, position, expired_before(now_ms), limit],
             |row| {
                 Ok(Pending {
                     position: row.get(0)?,
                     queue_id: u64::from_be_bytes(row.get(1)?),
                     delivery_id: row.get(2)?,
-                    sender: read_username(row, 3)?,
-                    olm_type: row.get(4)?,
-                    ciphertext: row.get(5)?,
+                    sealed: row.get(3)?,
                 })
             },
         )?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Deletes messages, but only from the queue of `account_id`.
-    pub fn acknowledge(&mut self, account_id: i64, queue_ids: &[u64]) -> Result<()> {
+    /// Deletes what was collected, but only from `inbox`.
+    pub fn acknowledge(&mut self, inbox: &Inbox, queue_ids: &[u64]) -> Result<()> {
+        let (sql, owner): (_, &dyn rusqlite::ToSql) = match inbox {
+            Inbox::Requests(username) => (
+                "DELETE FROM requests WHERE queue_id = ?1
+                     AND account_id = (SELECT id FROM accounts WHERE username = ?2)",
+                &username.as_str(),
+            ),
+            Inbox::Mailbox(id) => (
+                "DELETE FROM letters WHERE queue_id = ?1 AND mailbox = ?2",
+                id,
+            ),
+        };
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         for queue_id in queue_ids {
-            transaction.execute(
-                "DELETE FROM queue WHERE queue_id = ?1 AND recipient_id = ?2",
-                params![queue_id.to_be_bytes(), account_id],
-            )?;
+            transaction.execute(sql, params![queue_id.to_be_bytes(), owner])?;
         }
         transaction.commit()?;
         Ok(())
     }
 
-    /// Deletes the account and everything about it, except the deletion orders it sent.
+    /// Deletes the account and everything about it. Nothing here says which mailboxes
+    /// were from the same person, so they have to delete those themselves.
     pub fn delete_account(&mut self, account: &Account) -> Result<()> {
         let username = &account.identity.username;
         let hash = self.username_hash(username);
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        transaction.execute(
-            "DELETE FROM queue WHERE sender = ?1 AND NOT persistent",
-            [username.as_str()],
-        )?;
-        // The foreign keys delete its keys and its own queue.
+        // The foreign keys delete its keys and the requests for it.
         transaction.execute("DELETE FROM accounts WHERE id = ?1", [account.id])?;
         transaction.execute(
             "INSERT OR IGNORE INTO deleted_usernames VALUES (?1)",
@@ -407,11 +531,19 @@ impl Database {
         Ok(())
     }
 
-    /// Deletes expired messages and removes deleted data from the write-ahead log.
+    /// Deletes what expired, with the mailboxes that were abandoned, and removes deleted
+    /// data from the write-ahead log.
     pub fn clean(&mut self, now_ms: u64) -> Result<()> {
+        let expired = expired_before(now_ms);
+        self.connection
+            .execute("DELETE FROM requests WHERE received_at_ms <= ?1", [expired])?;
         self.connection.execute(
-            "DELETE FROM queue WHERE NOT persistent AND received_at_ms <= ?1",
-            [expired_before(now_ms)],
+            "DELETE FROM letters WHERE NOT persistent AND received_at_ms <= ?1",
+            [expired],
+        )?;
+        self.connection.execute(
+            "DELETE FROM mailboxes WHERE opened_on_day < ?1",
+            [day(now_ms).saturating_sub(UNOPENED_DAYS)],
         )?;
         self.connection
             .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
@@ -469,14 +601,40 @@ fn read_key(row: &rusqlite::Row<'_>, kind: KeyKind) -> rusqlite::Result<SignedKe
     })
 }
 
-fn read_username(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Username> {
-    row.get::<_, String>(index)?.try_into().map_err(|error| {
-        rusqlite::Error::FromSqlConversionFailure(
-            index,
-            rusqlite::types::Type::Text,
-            Box::new(error),
+fn find_published(
+    connection: &Connection,
+    username: &Username,
+) -> Result<Option<(i64, Published)>> {
+    let Some(account) = find_account(connection, username)? else {
+        return Ok(None);
+    };
+    let sealing = connection
+        .query_row(
+            "SELECT key, signature FROM sealing_keys WHERE account_id = ?1",
+            [account.id],
+            |row| {
+                Ok(SignedSealingKey {
+                    key: row.get(0)?,
+                    signature: Signature(row.get(1)?),
+                })
+            },
         )
-    })
+        .optional()?;
+    Ok(sealing.map(|sealing| {
+        let identity = account.identity;
+        (account.id, Published { identity, sealing })
+    }))
+}
+
+/// Random, so it does not reveal how many messages go through the server.
+fn new_queue_id() -> Result<[u8; 8]> {
+    let mut id = [0; 8];
+    getrandom::fill(&mut id).map_err(|_| DatabaseError::Random)?;
+    Ok(id)
+}
+
+fn day(ms: u64) -> i64 {
+    to_sql_time(ms / DAY_MS)
 }
 
 fn expired_before(now_ms: u64) -> i64 {

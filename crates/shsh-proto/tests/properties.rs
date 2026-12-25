@@ -3,6 +3,7 @@
 use proptest::{collection::vec, prelude::*};
 use shsh_proto::{
     content::{Body, Envelope, MAX_IDS, MAX_TEXT_LEN, PADDED_SIZES},
+    mailbox::{LETTER_SIZES, Letter, MailboxAddress, SEAL_OVERHEAD, Secret},
     names::Username,
     signing,
     transport::{ClientFrame, ClientMessage, MAX_FRAME_LEN},
@@ -20,11 +21,19 @@ fn text(content: &str) -> Body {
     }
 }
 
+fn mailbox() -> impl Strategy<Value = MailboxAddress> {
+    any::<([u8; 16], [u8; 32], [u8; 32])>().prop_map(|(id, permit, sealing_key)| MailboxAddress {
+        id,
+        permit: Secret(permit),
+        sealing_key,
+    })
+}
+
 fn body() -> impl Strategy<Value = Body> {
     let ids = || vec(any::<[u8; 16]>(), 0..=MAX_IDS);
     prop_oneof![
-        Just(Body::ContactRequest),
-        Just(Body::ContactAccept),
+        mailbox().prop_map(|mailbox| Body::ContactRequest { mailbox }),
+        mailbox().prop_map(|mailbox| Body::ContactAccept { mailbox }),
         Just(Body::SessionReset),
         "\\PC{0,600}".prop_map(|content| text(&content)),
         ids().prop_map(|message_ids| Body::Receipt { message_ids }),
@@ -95,22 +104,34 @@ proptest! {
     #[test]
     fn a_frame_is_read_as_it_was_written(
         (request_id, delivery_id) in any::<(u32, [u8; 16])>(),
-        recipient in username(),
+        (mailbox, permit) in any::<([u8; 16], [u8; 32])>(),
         persistent in any::<bool>(),
-        olm_type in 0..=1_u8,
-        ciphertext in vec(any::<u8>(), 0..9000),
+        size in 0..LETTER_SIZES.len(),
+        byte in any::<u8>(),
     ) {
-        let message = ClientMessage::Send {
+        let message = ClientMessage::Write {
+            mailbox,
+            permit: Secret(permit),
             delivery_id,
-            recipient,
             persistent,
-            olm_type,
-            ciphertext,
+            sealed: vec![byte; LETTER_SIZES[size] + SEAL_OVERHEAD],
         };
         let frame = ClientFrame { request_id, message };
         let bytes = frame.encode().unwrap();
         prop_assert!(bytes.len() <= MAX_FRAME_LEN);
         prop_assert!(ClientFrame::decode(&bytes[..bytes.len() - 1]).is_err());
         prop_assert_eq!(ClientFrame::decode(&bytes), Ok(frame));
+    }
+
+    #[test]
+    fn a_letter_is_read_as_it_was_written(
+        sender in proptest::option::of(username()),
+        olm_type in 0..=1_u8,
+        ciphertext in vec(any::<u8>(), 0..8400),
+    ) {
+        let letter = Letter { sender, olm_type, ciphertext };
+        let padded = letter.encode().unwrap();
+        prop_assert!(LETTER_SIZES.contains(&padded.len()));
+        prop_assert_eq!(Letter::decode(&padded), Ok(letter));
     }
 }

@@ -98,6 +98,7 @@ async fn the_automatic_lock_hides_the_chat_and_asks_for_the_password() {
     let server = TestServer::start().await;
     let (mut ana, mut beto) = ana_and_beto(&server, SIZE).await;
     ana.write("algo privado");
+    ana.sent().await;
     beto.wait_for("ana algo privado").await;
 
     // Using the keyboard starts the count again.
