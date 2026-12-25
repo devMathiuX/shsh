@@ -34,7 +34,7 @@
     <div class="wrap opening">
       <div class="window">
         <h1>Una charla de a dos, en sobre cerrado.</h1>
-        <p class="lead">Shsh es un chat cifrado de extremo a extremo que funciona por completo en la terminal. El servidor lleva los mensajes, pero no puede leerlos.</p>
+        <p class="lead">Shsh es un chat cifrado de extremo a extremo que funciona por completo en la terminal. El servidor lleva los mensajes, pero no puede leerlos. Todo viaja por Tor, así que tampoco ve tu dirección IP.</p>
         <div class="actions">
           <a class="button" href="#instalar">Instalar Shsh</a>
           <a href="https://github.com/devMathiuX/shsh">Código en GitHub</a>
@@ -89,8 +89,8 @@
     <section>
       <div class="wrap">
         <div class="intro">
-          <h2>El servidor ve el sobre, no la carta.</h2>
-          <p>Cada mensaje se cifra en tu equipo y se abre recién en el de la otra persona. Escribí algo y mirá qué le llega a cada uno.</p>
+          <h2>El servidor recibe un sobre sin nombres.</h2>
+          <p>Cada mensaje se cifra en tu equipo y se abre recién en el de la otra persona. Llega a un buzón numerado, que el servidor no sabe de quién es. Escribí algo y mirá qué le llega a cada uno.</p>
         </div>
         <div class="post">
           <div class="sheet">
@@ -100,8 +100,8 @@
           <div class="envelope tint">
             <span class="who">Lo que ve el servidor</span>
             <dl>
-              <dt>De</dt><dd>ana</dd>
-              <dt>Para</dt><dd>beto</dd>
+              <dt>Buzón</dt><dd>7f3a…</dd>
+              <dt>Llegó por</dt><dd>Tor, sin tu dirección IP</dd>
               <dt>Hora</dt><dd>11:58</dd>
               <dt>Tamaño</dt><dd>siempre el mismo en mensajes cortos</dd>
               <dt>Contenido</dt><dd class="cipher">OLTmUuRNp/I3DZ4mDicTZVCko6bQf1wMMy+LEiQIP9IrkC+JEegYGPjJnV1dmDGVdQTZDpRd4uj1TueBzHX2NthQmQlaowAWWmcDb5tUDWuPC+IRJBecPdn3OBfObhGNJkqtbLbdIQ+vlKzTz5LBkCN8sR9dEIzyWTAmOTizcKG1dp+g8Ug/lakNnfLxMNYPzwS9k/UK5pUU2oxlnOKxDMza6/mQ0Zg4sNfsCz6XgY7LlsTbrb4XIpbVI0pCskxrpObtJOxjaorAoSceWGYnkjiq+E5YBW2PL6jt0JS6l66LFUQu4tthGpG/45RpczqSR9WPo8VQGDADclVf0jXxGCn7OIwi5Ey2N/ASEMNwepA=</dd>
@@ -112,7 +112,7 @@
             <output id="received" for="message" aria-live="off">nos vemos a las ocho</output>
           </div>
         </div>
-        <p class="fine">Es una ilustración: el texto se cifra en esta página y no se envía a ningún lado. En Shsh cifra Olm, el protocolo de doble trinquete, con la biblioteca <code>vodozemac</code>. El servidor guarda cada mensaje hasta que se entrega, o 7 días.</p>
+        <p class="fine">Es una ilustración: el texto se cifra en esta página y no se envía a ningún lado. En Shsh cifra Olm, el protocolo de doble trinquete, con la biblioteca <code>vodozemac</code>. El servidor guarda cada mensaje hasta que se entrega, o 7 días. También ve si es una orden de borrado, y puede intentar <a href="#limites">adivinar por los horarios</a>.</p>
       </div>
     </section>
 
@@ -212,7 +212,8 @@ if ((Get-FileHash shsh-windows-x86_64.zip).Hash -eq $sum) {
         <h2>Antes de usarlo, tené en cuenta esto.</h2>
         <ul>
           <li><h3>Nadie externo lo auditó.</h3><p>Es un proyecto educativo. No es apto para comunicaciones de alto riesgo.</p></li>
-          <li><h3>El servidor ve quién habla con quién.</h3><p>No lee los mensajes, pero sí ve direcciones IP, usuarios y horarios.</p></li>
+          <li><h3>El servidor puede adivinar quién habla con quién.</h3><p>No se le informa, pero ve qué cuentas existen, cuándo inician sesión, qué cuenta recibió una solicitud de contacto y cuándo se usa cada buzón. Con pocos usuarios, los horarios pueden alcanzar para deducirlo.</p></li>
+          <li><h3>Tu proveedor de internet ve que usás Tor.</h3><p>No ve a qué servidor de Shsh te conectás. En una red que bloquea Tor, Shsh no funciona.</p></li>
           <li><h3>El borrado remoto no está garantizado.</h3><p>Un programa modificado puede ignorarlo, y no alcanza a capturas, copias ni backups.</p></li>
           <li><h3>Un equipo infectado puede leer todo.</h3><p>El cifrado protege el camino y los archivos guardados, no una computadora ya comprometida.</p></li>
           <li><h3>Sin la contraseña no hay vuelta atrás.</h3><p>No hay recuperación, copias de respaldo ni varios dispositivos por cuenta.</p></li>

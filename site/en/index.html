@@ -34,7 +34,7 @@
     <div class="wrap opening">
       <div class="window">
         <h1>A chat for two, in a sealed envelope.</h1>
-        <p class="lead">Shsh is an end-to-end encrypted chat that runs entirely in the terminal. The server carries the messages, but it cannot read them.</p>
+        <p class="lead">Shsh is an end-to-end encrypted chat that runs entirely in the terminal. The server carries the messages, but it cannot read them. Everything travels over Tor, so it does not see your IP address either.</p>
         <div class="actions">
           <a class="button" href="#instalar">Install Shsh</a>
           <a href="https://github.com/devMathiuX/shsh">Code on GitHub</a>
@@ -89,8 +89,8 @@
     <section>
       <div class="wrap">
         <div class="intro">
-          <h2>The server sees the envelope, not the letter.</h2>
-          <p>Each message is encrypted on your device and only opened on the other person’s. Write something and see what reaches each of them.</p>
+          <h2>The server gets an envelope with no names.</h2>
+          <p>Each message is encrypted on your device and only opened on the other person’s. It goes to a numbered mailbox, and the server is not told whose it is. Write something and see what reaches each of them.</p>
         </div>
         <div class="post">
           <div class="sheet">
@@ -100,8 +100,8 @@
           <div class="envelope tint">
             <span class="who">What the server sees</span>
             <dl>
-              <dt>From</dt><dd>ana</dd>
-              <dt>To</dt><dd>ben</dd>
+              <dt>Mailbox</dt><dd>7f3a…</dd>
+              <dt>Came over</dt><dd>Tor, without your IP address</dd>
               <dt>Time</dt><dd>11:58</dd>
               <dt>Size</dt><dd>always the same for short messages</dd>
               <dt>Content</dt><dd class="cipher">OLTmUuRNp/I3DZ4mDicTZVCko6bQf1wMMy+LEiQIP9IrkC+JEegYGPjJnV1dmDGVdQTZDpRd4uj1TueBzHX2NthQmQlaowAWWmcDb5tUDWuPC+IRJBecPdn3OBfObhGNJkqtbLbdIQ+vlKzTz5LBkCN8sR9dEIzyWTAmOTizcKG1dp+g8Ug/lakNnfLxMNYPzwS9k/UK5pUU2oxlnOKxDMza6/mQ0Zg4sNfsCz6XgY7LlsTbrb4XIpbVI0pCskxrpObtJOxjaorAoSceWGYnkjiq+E5YBW2PL6jt0JS6l66LFUQu4tthGpG/45RpczqSR9WPo8VQGDADclVf0jXxGCn7OIwi5Ey2N/ASEMNwepA=</dd>
@@ -112,7 +112,7 @@
             <output id="received" for="message" aria-live="off">see you at eight</output>
           </div>
         </div>
-        <p class="fine">This is an illustration: the text is encrypted in this page and is not sent anywhere. In Shsh the encryption is Olm, the double ratchet protocol, through the <code>vodozemac</code> library. The server keeps each message until it is delivered, or for 7 days.</p>
+        <p class="fine">This is an illustration: the text is encrypted in this page and is not sent anywhere. In Shsh the encryption is Olm, the double ratchet protocol, through the <code>vodozemac</code> library. The server keeps each message until it is delivered, or for 7 days. It also sees whether it is a deletion order, and can try to <a href="#limites">guess from the timing</a>.</p>
       </div>
     </section>
 
@@ -212,7 +212,8 @@ if ((Get-FileHash shsh-windows-x86_64.zip).Hash -eq $sum) {
         <h2>Before you use it, keep this in mind.</h2>
         <ul>
           <li><h3>Nobody external has audited it.</h3><p>It is an educational project. It is not suitable for high-risk communications.</p></li>
-          <li><h3>The server sees who talks to whom.</h3><p>It does not read messages, but it does see IP addresses, usernames and times.</p></li>
+          <li><h3>The server can guess who talks to whom.</h3><p>It is not told, but it sees which accounts exist, when they sign in, which account received a contact request and when each mailbox is used. With few users, the timing can be enough to work it out.</p></li>
+          <li><h3>Your internet provider sees that you use Tor.</h3><p>It does not see which Shsh server you connect to. On a network that blocks Tor, Shsh does not work.</p></li>
           <li><h3>Remote deletion is not guaranteed.</h3><p>A modified program can ignore it, and it does not reach screenshots, copies or backups.</p></li>
           <li><h3>An infected device can read everything.</h3><p>Encryption protects the route and the saved files, not a computer that is already compromised.</p></li>
           <li><h3>Without the password there is no way back.</h3><p>There is no recovery, no backups and no multiple devices per account.</p></li>
