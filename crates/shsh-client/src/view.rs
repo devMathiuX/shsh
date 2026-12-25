@@ -577,20 +577,34 @@ fn message_rows(chat: &OpenChat, texts: &Texts, theme: Theme, width: u16) -> Vec
         let start = number.width() + clock.width() + MARK_WIDTH + author_width + 2;
         // In narrow terminals the text goes below, to use the whole line.
         let below = usize::from(width) < start + 20;
-        let indent = if below { 2 } else { start };
+        // Without the bar, a line of the text could pass for the start of another message.
+        let indent = if below {
+            "│ ".to_owned()
+        } else {
+            " ".repeat(start)
+        };
         let mut header = vec![
             Span::styled(number, theme.quiet()),
             Span::styled(clock, theme.quiet()),
             draw_mark(message.mark, theme),
             Span::styled(author.to_owned(), author_style.add_modifier(Modifier::BOLD)),
         ];
-        let mut text = wrap(&message.text, usize::from(width).saturating_sub(indent)).into_iter();
+        let mut text = wrap(
+            &message.text,
+            usize::from(width).saturating_sub(indent.width()),
+        )
+        .into_iter();
         if !below {
             let gap = " ".repeat(author_width - author.width() + 2);
             header.push(Span::raw(gap + &text.next().unwrap_or_default()));
         }
         rows.push(Line::from(header));
-        rows.extend(text.map(|line| Line::from(format!("{}{line}", " ".repeat(indent)))));
+        rows.extend(text.map(|line| {
+            Line::from(vec![
+                Span::styled(indent.clone(), theme.quiet()),
+                Span::raw(line),
+            ])
+        }));
     }
     rows
 }
