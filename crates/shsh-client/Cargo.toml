@@ -1,0 +1,12 @@
+[package]
+name = "shsh-client"
+description = "Terminal client for Shsh"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "shsh"
+path = "src/main.rs"
