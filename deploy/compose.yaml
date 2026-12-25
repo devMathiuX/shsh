@@ -1,0 +1,48 @@
+name: shsh
+
+services:
+  server:
+    build: ..
+    restart: unless-stopped
+    environment:
+      SHSH_SERVER_NAME: ${SHSH_SERVER_NAME:?set it in deploy/.env}
+      SHSH_TRUSTED_PROXIES: 172.30.77.2
+    volumes:
+      - data:/data
+      - secret:/secret
+    networks:
+      proxy:
+        ipv4_address: 172.30.77.3
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  # The only service that can be reached from outside.
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    environment:
+      SHSH_SERVER_NAME: ${SHSH_SERVER_NAME:?set it in deploy/.env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+    networks:
+      proxy:
+        ipv4_address: 172.30.77.2
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  data:
+  secret:
+  certificates:
+
+networks:
+  proxy:
+    ipam:
+      config:
+        - subnet: 172.30.77.0/24
