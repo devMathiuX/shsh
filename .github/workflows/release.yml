@@ -19,6 +19,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
+      fail-fast: false
       matrix:
         include:
           # An old image, so that the program also runs on older distributions.
@@ -89,7 +90,9 @@ jobs:
 
   publish:
     needs: build
-    if: github.ref_type == 'tag'
+    # Linux and Windows do not wait for a Mac. Running the Mac job again
+    # publishes its files, and replaces the sums with the complete list.
+    if: ${{ always() && github.ref_type == 'tag' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -104,18 +107,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd dist
+          test -f shsh-linux-x86_64.tar.gz
+          test -f shsh-windows-x86_64.zip
           sha256sum shsh-* > SHA256SUMS
           cat SHA256SUMS
           # The release already exists when the tag was created from its page.
           gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" ||
             gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
               --verify-tag --generate-notes
-          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" ./*
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber ./*
 
   # Follows the installation steps of the README with the published files.
   install:
     name: install on ${{ matrix.system }}
     needs: publish
+    if: ${{ always() && needs.publish.result == 'success' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     strategy:
