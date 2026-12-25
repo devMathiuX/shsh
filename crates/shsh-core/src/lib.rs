@@ -2,9 +2,14 @@
 
 #![forbid(unsafe_code)]
 
+pub mod contacts;
+pub mod display;
+pub mod engine;
 mod error;
 pub mod identity;
+pub mod passphrase;
 pub mod profile;
+pub mod receiving;
 mod session;
 mod store;
 mod vault;

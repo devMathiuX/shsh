@@ -82,12 +82,40 @@ pub struct AccountRecord {
     pub account: Account,
     /// The current fallback key, while the server has not confirmed that it has it.
     pub unconfirmed_fallback: Option<SignedKey>,
+    pub status: AccountStatus,
+}
+
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+pub struct AccountStatus {
+    /// Whether the server confirmed the registration.
+    pub registered: bool,
+    /// When the server last confirmed a fallback key.
+    pub fallback_confirmed_at_ms: Option<u64>,
+}
+
+/// How far the introduction between two people went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Introduction {
+    RequestSent,
+    RequestReceived,
+    Accepted,
+    Rejected,
 }
 
 #[derive(Serialize, Deserialize)]
 pub struct ContactRecord {
     pub username: Username,
+    /// The pinned identity. Only comparing the code again can replace it.
     pub keys: IdentityKeys,
+    pub introduction: Introduction,
+    pub blocked: bool,
+    /// Whether a person confirmed that they compared the code of `keys`.
+    pub verified: bool,
+    /// The last identity the server gave for this name, once it differed from `keys`.
+    pub changed_keys: Option<IdentityKeys>,
+    /// Messages discarded because they were encrypted with `changed_keys`.
+    pub discarded: u32,
+    pub unread: u32,
     pub last_sent_seq: u64,
     /// Orders this contact's sessions by last use.
     pub session_clock: u64,
@@ -219,17 +247,19 @@ impl Records<'_> {
             self.connection
                 .query_row("SELECT sealed FROM account", [], |row| row.get(0))?;
         let bytes = self.master.open(&context("account", &[])?, &sealed)?;
-        let (server, username, pickle, unconfirmed_fallback): (
+        let (server, username, pickle, unconfirmed_fallback, status): (
             ServerName,
             Username,
             AccountPickle,
             Option<SignedKey>,
+            AccountStatus,
         ) = serde_json::from_slice(&bytes).map_err(|_| Error::CorruptDatabase)?;
         Ok(AccountRecord {
             server,
             username,
             account: Account::from_pickle(pickle),
             unconfirmed_fallback,
+            status,
         })
     }
 
@@ -239,6 +269,7 @@ impl Records<'_> {
             &account.username,
             account.account.pickle(),
             &account.unconfirmed_fallback,
+            &account.status,
         );
         // Olm states need a self-describing format, which `postcard` is not.
         let bytes = Zeroizing::new(serde_json::to_vec(&value).map_err(|_| Error::Encryption)?);
@@ -334,6 +365,12 @@ impl Records<'_> {
     pub fn delete_session(&self, id: i64) -> Result<()> {
         self.connection
             .execute("DELETE FROM sessions WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    pub fn delete_sessions(&self, contact_id: i64) -> Result<()> {
+        self.connection
+            .execute("DELETE FROM sessions WHERE contact_id = ?1", [contact_id])?;
         Ok(())
     }
 
