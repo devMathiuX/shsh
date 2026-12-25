@@ -37,7 +37,7 @@
         <h1>Una charla de a dos, en sobre cerrado.</h1>
         <p class="lead">Shsh es un chat cifrado de extremo a extremo que funciona por completo en la terminal. El servidor lleva los mensajes, pero no puede leerlos. Todo viaja por Tor, así que tampoco ve tu dirección IP.</p>
         <div class="actions">
-          <a class="button" href="#instalar">Instalar Shsh</a>
+          <a class="button" href="#instalar">Probar Shsh</a>
           <a href="https://github.com/devMathiuX/shsh">Código en GitHub</a>
         </div>
         <p class="note">Para Linux, macOS y Windows. Gratis y de código abierto. Todavía <a href="#limites">sin auditoría externa</a>.</p>
@@ -120,46 +120,19 @@
     <section class="install" id="instalar">
       <div class="wrap">
         <div class="intro">
-          <h2>Instalar y mandar el primer mensaje.</h2>
-          <p>Copiá los comandos en tu terminal. Descargan el programa, comprueban que haya llegado entero y lo abren.</p>
+          <h2>Probarlo desde el código.</h2>
+          <p>La primera versión va a venir lista para descargar. Mientras tanto, se puede compilar en Linux, macOS y Windows.</p>
         </div>
         <div class="start">
           <div>
-            <div class="tabs" role="tablist" aria-label="Sistema operativo" hidden>
-              <button role="tab" id="tab-0" aria-controls="os-0" aria-selected="true">Linux</button>
-              <button role="tab" id="tab-1" aria-controls="os-1" aria-selected="false">macOS</button>
-              <button role="tab" id="tab-2" aria-controls="os-2" aria-selected="false">Windows</button>
-            </div>
-            <div class="panel" role="tabpanel" id="os-0" aria-labelledby="tab-0">
-              <p>Para equipos x86-64 con una distribución de 2022 o posterior.</p>
-              <pre>curl -LO https://github.com/devMathiuX/shsh/releases/latest/download/shsh-linux-x86_64.tar.gz
-curl -LO https://github.com/devMathiuX/shsh/releases/latest/download/SHA256SUMS
-sha256sum --check --ignore-missing SHA256SUMS &amp;&amp;
-  tar -xzf shsh-linux-x86_64.tar.gz &amp;&amp;
-  ./shsh</pre>
+            <div class="panel">
+              <p>Hacen falta <a href="https://rustup.rs">Rust</a>, Git y un compilador de C.</p>
+              <pre>git clone https://github.com/devMathiuX/shsh
+cd shsh
+cargo run --release --locked --package shsh-client</pre>
               <button class="copy" type="button" data-done="Copiado" data-failed="Seleccionado: copialo con el teclado" hidden>Copiar comandos</button>
             </div>
-            <div class="panel" role="tabpanel" id="os-1" aria-labelledby="tab-1">
-              <p>Para equipos con chip de Apple. Si el tuyo tiene un procesador Intel, cambiá <code>aarch64</code> por <code>x86_64</code>.</p>
-              <pre>curl -LO https://github.com/devMathiuX/shsh/releases/latest/download/shsh-macos-aarch64.tar.gz
-curl -LO https://github.com/devMathiuX/shsh/releases/latest/download/SHA256SUMS
-shasum -a 256 --check --ignore-missing SHA256SUMS &amp;&amp;
-  tar -xzf shsh-macos-aarch64.tar.gz &amp;&amp;
-  ./shsh</pre>
-              <button class="copy" type="button" data-done="Copiado" data-failed="Seleccionado: copialo con el teclado" hidden>Copiar comandos</button>
-            </div>
-            <div class="panel" role="tabpanel" id="os-2" aria-labelledby="tab-2">
-              <p>En PowerShell, para Windows de 64 bits.</p>
-              <pre>Invoke-WebRequest https://github.com/devMathiuX/shsh/releases/latest/download/shsh-windows-x86_64.zip -OutFile shsh-windows-x86_64.zip
-Invoke-WebRequest https://github.com/devMathiuX/shsh/releases/latest/download/SHA256SUMS -OutFile SHA256SUMS
-$sum = (Select-String ' shsh-windows' SHA256SUMS).Line.Split(' ')[0]
-if ((Get-FileHash shsh-windows-x86_64.zip).Hash -eq $sum) {
-  Expand-Archive shsh-windows-x86_64.zip -DestinationPath .
-  .\shsh.exe
-} else { 'La suma no coincide. No abras el programa y descargalo de nuevo.' }</pre>
-              <button class="copy" type="button" data-done="Copiado" data-failed="Seleccionado: copialo con el teclado" hidden>Copiar comandos</button>
-            </div>
-            <p class="after">Los programas no están firmados. Si los bajás con el navegador, tu sistema puede mostrar una advertencia. También están en la <a href="https://github.com/devMathiuX/shsh/releases/latest">página de versiones</a>.</p>
+            <p class="after">Esta versión todavía no usa Tor. Para probar sin un servidor propio, seguí los pasos del <a href="https://github.com/devMathiuX/shsh#compilar-desde-el-código">README</a>.</p>
           </div>
           <div>
             <h3>Después, dentro de Shsh</h3>

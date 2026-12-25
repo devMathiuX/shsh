@@ -101,9 +101,11 @@ tabs.forEach((tab, i) => {
     if (move) choose((i + move + tabs.length) % tabs.length, true);
   });
 });
-document.querySelector(".tabs").hidden = false;
-const system = navigator.userAgentData?.platform ?? navigator.platform ?? "";
-choose(/win/i.test(system) ? 2 : /mac/i.test(system) ? 1 : 0);
+if (tabs.length) {
+  document.querySelector(".tabs").hidden = false;
+  const system = navigator.userAgentData?.platform ?? navigator.platform ?? "";
+  choose(/win/i.test(system) ? 2 : /mac/i.test(system) ? 1 : 0);
+}
 
 for (const copy of document.querySelectorAll(".copy")) {
   const label = copy.textContent;
