@@ -6,7 +6,8 @@ Cada idea necesita una decisión antes de entrar en una fase.
 |---|---|
 | Olm versión 2 | Autentica con el HMAC completo; hoy es experimental en `vodozemac` |
 | Intercambio de claves resistente a computación cuántica | Olm no protege contra tráfico grabado hoy y descifrado en el futuro |
-| Ocultar la IP y el remitente al servidor | Diseño aprobado en [`PRIVACY_DESIGN.md`](PRIVACY_DESIGN.md) |
+| Servicio cebolla (`.onion`) para el servidor | Evitaría el último nodo de Tor y el proxy del alojamiento, pero obliga a correr Tor junto al servidor |
+| Tráfico de relleno, o demoras al azar en cada mensaje | Dificultaría relacionar buzones por los horarios, a cambio de más tráfico y más espera |
 | Puentes de Tor | Permitirían usar Shsh en redes que bloquean Tor |
 | Registro por invitación | Reduciría las cuentas falsas en servidores privados |
 | Registro público y verificable de claves | Ayudaría a detectar un servidor que entrega claves falsas |
