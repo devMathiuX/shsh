@@ -1,5 +1,7 @@
-//! Terminal client for Shsh.
-
 #![forbid(unsafe_code)]
 
-fn main() {}
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    shsh_client::run()
+}

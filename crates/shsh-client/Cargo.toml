@@ -10,3 +10,33 @@ publish.workspace = true
 [[bin]]
 name = "shsh"
 path = "src/main.rs"
+
+[dependencies]
+crossterm.workspace = true
+directories.workspace = true
+fluent-bundle.workspace = true
+futures-util.workspace = true
+jiff.workspace = true
+ratatui.workspace = true
+rustls.workspace = true
+secrecy.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+shsh-core.workspace = true
+shsh-proto.workspace = true
+tokio.workspace = true
+tokio-tungstenite = { workspace = true, features = ["rustls-tls-native-roots"] }
+unic-langid.workspace = true
+unicode-segmentation.workspace = true
+unicode-width.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "crypto"] }
+shsh-server = { path = "../shsh-server" }
+tempfile.workspace = true
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+portable-pty = "0.9.0"
+vt100 = "0.18.1"
