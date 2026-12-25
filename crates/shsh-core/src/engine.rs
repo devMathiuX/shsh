@@ -166,6 +166,11 @@ impl Engine {
         &mut self.profile
     }
 
+    /// Closes the connection and gives the profile back.
+    pub fn into_profile(self) -> Profile {
+        self.profile
+    }
+
     pub fn is_online(&self) -> bool {
         self.connection.as_ref().is_some_and(|c| c.online)
     }

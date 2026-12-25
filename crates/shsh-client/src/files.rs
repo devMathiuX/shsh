@@ -1,6 +1,10 @@
 //! Where the data of this device is.
 
-use std::{fs, io, ops::RangeInclusive, path::PathBuf};
+use std::{
+    fs, io,
+    ops::RangeInclusive,
+    path::{Path, PathBuf},
+};
 
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
@@ -32,6 +36,13 @@ impl Files {
                 .map(|dirs| dirs.data_local_dir().to_owned())
                 .ok_or_else(|| io::Error::other("there is no folder for the data"))?,
         };
+        let files = Self { folder };
+        files.create_folder()?;
+        Ok(files)
+    }
+
+    /// Deleting the account also removes the folder, so it can be needed again.
+    pub fn create_folder(&self) -> io::Result<()> {
         let mut builder = fs::DirBuilder::new();
         builder.recursive(true);
         #[cfg(unix)]
@@ -39,8 +50,7 @@ impl Files {
             use std::os::unix::fs::DirBuilderExt;
             builder.mode(0o700);
         }
-        builder.create(&folder)?;
-        Ok(Self { folder })
+        builder.create(&self.folder)
     }
 
     pub fn profile(&self) -> PathBuf {
@@ -51,13 +61,19 @@ impl Files {
         self.profile().exists()
     }
 
-    /// Deletes a profile that the server never registered, so nothing else knows it.
-    pub fn delete_unregistered_profile(&self) -> io::Result<()> {
+    /// Deletes every file of the application. The profile has to be closed.
+    pub fn delete_everything(&self) -> io::Result<()> {
+        self.delete_profile()?;
+        remove(&self.settings_file())?;
+        // If a person keeps something else in it, the folder stays.
+        let _ = fs::remove_dir(&self.folder);
+        Ok(())
+    }
+
+    /// Deletes the profile, which has to be closed.
+    pub fn delete_profile(&self) -> io::Result<()> {
         for file in ["profile.db", "profile.db-wal", "profile.db-shm"] {
-            match fs::remove_file(self.folder.join(file)) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-                _ => {}
-            }
+            remove(&self.folder.join(file))?;
         }
         Ok(())
     }
@@ -97,10 +113,18 @@ impl Files {
     }
 
     fn save(&self, settings: &Settings) -> io::Result<()> {
+        self.create_folder()?;
         fs::write(self.settings_file(), serde_json::to_vec(settings)?)
     }
 
     fn settings_file(&self) -> PathBuf {
         self.folder.join("settings.json")
+    }
+}
+
+fn remove(file: &Path) -> io::Result<()> {
+    match fs::remove_file(file) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
     }
 }

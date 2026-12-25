@@ -19,7 +19,7 @@ use shsh_core::{
     verification::VerificationCode,
 };
 use shsh_proto::{
-    content::{MAX_TEXT_LEN, Text},
+    content::{MAX_TEXT_LEN, MessageId, Text},
     names::{ServerName, Username},
     transport::ErrorCode,
 };
@@ -27,7 +27,7 @@ use tokio::time::{Instant, sleep_until};
 use zeroize::Zeroizing;
 
 use crate::{
-    commands::{self, Command, Definition},
+    commands::{self, Command, Definition, show_expiry},
     files::Files,
     input::Input,
     net::{Link, LinkEvent, Reason},
@@ -95,6 +95,15 @@ pub(crate) enum Step {
 pub(crate) enum Work {
     Create,
     Open(SecretString),
+    /// Checks the password before something that cannot be undone.
+    Check(Danger, SecretString),
+}
+
+/// What needs the password and a word, because there is no way back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Danger {
+    DeleteAll,
+    DeleteAccount,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,6 +148,8 @@ pub(crate) struct OpenChat {
 }
 
 pub(crate) struct ShownMessage {
+    pub number: u64,
+    id: MessageId,
     /// `None` if the contact wrote it.
     pub mark: Option<Mark>,
     pub sent_at_ms: u64,
@@ -178,6 +189,17 @@ pub(crate) enum Popup {
         contact: Username,
         code: VerificationCode,
     },
+    Clear(Username),
+    Danger {
+        what: Danger,
+        /// What was given in the first step.
+        password: Option<Zeroizing<String>>,
+        input: Input,
+    },
+    /// The account cannot be deleted from the server now.
+    LeaveOffline,
+    /// The account is being deleted.
+    Leaving,
 }
 
 impl App {
@@ -226,6 +248,7 @@ impl App {
         match self.work.take() {
             Some(Work::Create) => self.create_profile(),
             Some(Work::Open(password)) => self.open_profile(&password),
+            Some(Work::Check(what, password)) => self.go_through(what, &password),
             None => {}
         }
     }
@@ -322,6 +345,7 @@ impl App {
             Screen::Setup(_) => self.setup_key(key, control),
             Screen::Unlock(_) if self.work.is_some() => {}
             Screen::Unlock(_) => self.unlock_key(key),
+            Screen::Chats(_) if self.work.is_some() => {}
             Screen::Chats(_) => self.chats_key(key),
         }
     }
@@ -335,7 +359,9 @@ impl App {
             Screen::Setup(_) => {}
             Screen::Unlock(input) => input.insert(text),
             Screen::Chats(chats) => {
-                if chats.popup.is_none() && chats.can_type(text) {
+                if let Some(Popup::Danger { input, .. }) = &mut chats.popup {
+                    input.insert(text);
+                } else if chats.popup.is_none() && chats.can_type(text) {
                     chats.input.insert(text);
                     chats.menu = 0;
                 }
@@ -485,7 +511,12 @@ impl App {
             return;
         };
         let password = SecretString::from(setup.password.as_str());
-        match Profile::create(&self.files.profile(), &password, server, username) {
+        let created = self
+            .files
+            .create_folder()
+            .map_err(Error::from)
+            .and_then(|()| Profile::create(&self.files.profile(), &password, server, username));
+        match created {
             Ok(profile) => self.enter(profile),
             Err(error) => {
                 self.go_to(Step::Password);
@@ -501,7 +532,15 @@ impl App {
         }
     }
 
-    fn enter(&mut self, profile: Profile) {
+    fn enter(&mut self, mut profile: Profile) {
+        // What expired while it was closed goes away before anything is shown.
+        let ready = profile
+            .delete_expired((self.now_ms)())
+            .and_then(|_| profile.is_leaving());
+        let leaving = match ready {
+            Ok(leaving) => leaving,
+            Err(error) => return self.report(&error),
+        };
         self.link = Some(Link::open(profile.server()));
         self.notice = None;
         self.screen = Screen::Chats(Box::new(Chats {
@@ -515,7 +554,7 @@ impl App {
             open: None,
             input: Input::new(MAX_TEXT_LEN),
             menu: 0,
-            popup: None,
+            popup: leaving.then_some(Popup::Leaving),
         }));
         self.refresh_contacts();
     }
@@ -532,7 +571,7 @@ impl App {
         // Leaving the screen closes the database, which has to happen first.
         self.screen = Screen::Setup(setup);
         self.notice = Some(self.texts.get("error-username-taken"));
-        if self.files.delete_unregistered_profile().is_err() {
+        if self.files.delete_profile().is_err() {
             self.notice = Some(self.texts.get("error-local"));
         }
     }
@@ -613,7 +652,17 @@ impl App {
             return;
         };
         let popup = chats.popup.take();
+        let yes = matches!(key.code, KeyCode::Char('s' | 'S' | 'y' | 'Y'));
         match (popup, key.code) {
+            (Some(Popup::Leaving), _) => {
+                chats.popup = Some(Popup::Leaving);
+                if yes && chats.engine.is_online() {
+                    let result = chats.engine.leave_now();
+                    self.finish(result);
+                } else if yes {
+                    self.delete_files("notice-files-deleted");
+                }
+            }
             (_, KeyCode::Esc) | (Some(Popup::Help { .. }), KeyCode::Enter) => {}
             (Some(Popup::Verify { contact, code }), KeyCode::Char('c' | 'C')) => {
                 let result = chats.engine.confirm_code(&contact, &code);
@@ -632,8 +681,85 @@ impl App {
                 };
                 chats.popup = Some(Popup::Help { scroll });
             }
-            (popup, _) => chats.popup = popup,
+            (Some(Popup::Clear(contact)), _) if yes => {
+                let result = chats.engine.clear_chat(&contact, (self.now_ms)());
+                self.finish(result);
+            }
+            (Some(Popup::LeaveOffline), _) if yes => self.delete_files("notice-files-deleted"),
+            (
+                Some(Popup::Danger {
+                    what,
+                    password,
+                    mut input,
+                }),
+                KeyCode::Enter,
+            ) => {
+                let Some(password) = password else {
+                    let password = Some(Zeroizing::new(input.as_str().to_owned()));
+                    input.clear();
+                    chats.popup = Some(Popup::Danger {
+                        what,
+                        password,
+                        input,
+                    });
+                    return;
+                };
+                if input.as_str().trim() == self.texts.get("danger-word") {
+                    self.work = Some(Work::Check(what, password.as_str().into()));
+                } else {
+                    self.notice = Some(self.texts.get("error-word"));
+                }
+            }
+            (mut popup, _) => {
+                if let Some(Popup::Danger { input, .. }) = &mut popup {
+                    edit(input, key);
+                }
+                chats.popup = popup;
+            }
         }
+    }
+
+    /// Does something that cannot be undone, if the password is right.
+    fn go_through(&mut self, what: Danger, password: &SecretString) {
+        let now_ms = (self.now_ms)();
+        let Screen::Chats(chats) = &mut self.screen else {
+            return;
+        };
+        if let Err(error) = chats.engine.profile().check_password(password) {
+            return self.report(&error);
+        }
+        let result = match what {
+            Danger::DeleteAll => chats.engine.clear_every_chat(now_ms).map(|only_here| {
+                let only_here = only_here.to_string();
+                self.notice = Some(self.texts.with("notice-all-deleted", "count", &only_here));
+            }),
+            Danger::DeleteAccount if chats.engine.is_online() => {
+                chats.open = None;
+                chats.popup = Some(Popup::Leaving);
+                chats.engine.leave(now_ms)
+            }
+            Danger::DeleteAccount => {
+                chats.popup = Some(Popup::LeaveOffline);
+                Ok(())
+            }
+        };
+        self.finish(result);
+    }
+
+    /// Destroys everything on this device and goes back to the start.
+    fn delete_files(&mut self, notice: &str) {
+        self.link = None;
+        let start = Screen::Setup(Setup::new(Step::Language));
+        if let Screen::Chats(chats) = std::mem::replace(&mut self.screen, start) {
+            // The files go away in any case, so a failure here changes nothing.
+            let _ = chats.engine.into_profile().destroy();
+        }
+        let deleted = self.files.delete_everything();
+        self.notice = Some(self.texts.get(match deleted {
+            Ok(()) => notice,
+            Err(_) => "error-delete-files",
+        }));
+        self.auto_lock = Duration::from_secs(self.files.auto_lock_minutes() * 60);
     }
 
     /// Runs the command highlighted in the menu, or completes it to add its argument.
@@ -711,7 +837,23 @@ impl App {
                 let result = chats.engine.add_contact(&username, (self.now_ms)());
                 self.finish(result);
             }
-            Command::Verify | Command::Block | Command::Unblock => {
+            Command::DeleteAll | Command::DeleteAccount => {
+                chats.popup = Some(Popup::Danger {
+                    what: match command {
+                        Command::DeleteAll => Danger::DeleteAll,
+                        _ => Danger::DeleteAccount,
+                    },
+                    password: None,
+                    input: Input::new(MAX_PASSWORD_LEN),
+                });
+            }
+            Command::Verify
+            | Command::Block
+            | Command::Unblock
+            | Command::Delete(_)
+            | Command::Clear
+            | Command::Expire(_)
+            | Command::Temporary => {
                 let Some(contact) = open else {
                     self.notice = Some(self.texts.get("error-need-chat"));
                     return;
@@ -722,21 +864,46 @@ impl App {
     }
 
     fn run_on_contact(&mut self, command: &Command, contact: &Username) {
+        let now_ms = (self.now_ms)();
         let Screen::Chats(chats) = &mut self.screen else {
             return;
         };
-        let profile = chats.engine.profile();
         let result = match command {
-            Command::Verify => profile.verification_code(contact).map(|code| {
-                chats.popup = Some(Popup::Verify {
-                    contact: contact.clone(),
-                    code,
-                });
-            }),
-            Command::Block => profile.set_blocked(contact, true),
-            _ => profile.set_blocked(contact, false),
+            Command::Delete(number) => {
+                let messages = chats.open.iter().flat_map(|chat| &chat.messages);
+                let Some(id) = messages
+                    .into_iter()
+                    .find(|m| m.number == *number)
+                    .map(|m| m.id)
+                else {
+                    self.notice = Some(self.texts.get("error-no-message"));
+                    return;
+                };
+                chats.engine.delete_message(contact, &id, now_ms)
+            }
+            Command::Clear => {
+                chats.popup = Some(Popup::Clear(contact.clone()));
+                Ok(())
+            }
+            Command::Expire(secs) => chats.engine.set_expiry(contact, *secs, now_ms),
+            Command::Temporary => {
+                let enabled = chats.open.as_ref().is_some_and(|c| c.contact.temporary);
+                chats.engine.set_temporary(contact, !enabled, now_ms)
+            }
+            Command::Verify => chats
+                .engine
+                .profile()
+                .verification_code(contact)
+                .map(|code| {
+                    chats.popup = Some(Popup::Verify {
+                        contact: contact.clone(),
+                        code,
+                    });
+                }),
+            Command::Block => chats.engine.profile().set_blocked(contact, true),
+            _ => chats.engine.profile().set_blocked(contact, false),
         };
-        if result.is_ok() && *command != Command::Verify {
+        if result.is_ok() && matches!(command, Command::Block | Command::Unblock) {
             let id = match command {
                 Command::Block => "notice-blocked",
                 _ => "notice-unblocked",
@@ -880,6 +1047,10 @@ impl App {
                     }
                     self.refresh_contacts();
                 }
+                Event::AccountRemoved => {
+                    self.delete_files("notice-account-deleted");
+                    return;
+                }
                 Event::Notice(notice) => self.notice = Some(self.describe(&notice)),
                 Event::Refused {
                     code,
@@ -950,6 +1121,8 @@ impl App {
                 chat.messages = messages
                     .into_iter()
                     .map(|message| ShownMessage {
+                        number: message.number,
+                        id: message.id,
                         mark: message.delivery.map(|delivery| Mark::new(delivery, now_ms)),
                         sent_at_ms: message.sent_at_ms,
                         text: Zeroizing::new(sanitize(message.text.as_str())),
@@ -983,6 +1156,19 @@ impl App {
             Notice::InvalidIdentity(name) => ("notice-invalid-identity", name),
             Notice::NotDelivered(name) => ("notice-not-delivered", name),
             Notice::Unreadable(name) => ("notice-unreadable", name),
+            Notice::DeletionRequested(name) => ("notice-deletion-requested", name),
+            Notice::DeletedOnlyHere(name) => ("notice-deleted-only-here", name),
+            Notice::DeletionConfirmed(name) => ("notice-deletion-confirmed", name),
+            Notice::MessageDeleted(name) => ("notice-message-deleted", name),
+            Notice::ChatCleared(name) => ("notice-chat-cleared", name),
+            Notice::ExpiryChanged(name, None) => ("notice-expiry-off", name),
+            Notice::ExpiryChanged(name, Some(secs)) => {
+                let values = [("name", name.as_str()), ("time", &show_expiry(*secs))];
+                return self.texts.with_all("notice-expiry-on", &values);
+            }
+            Notice::TemporaryChanged(name, true) => ("notice-temporary-on", name),
+            Notice::TemporaryChanged(name, false) => ("notice-temporary-off", name),
+            Notice::AccountGone(name) => ("notice-account-gone", name),
             Notice::Unsupported(name) => ("notice-unsupported", name),
         };
         self.about(id, name)
@@ -999,6 +1185,7 @@ impl App {
             Error::DatabaseInUse => "error-in-use",
             Error::CorruptDatabase | Error::UnsupportedDatabase => "error-damaged",
             Error::MessageTooLarge => "error-too-long",
+            Error::TooManyDeletions => "error-too-many-deletions",
             Error::SendWindowFull => "error-window-full",
             Error::NotAllowed if contact.is_some() => "error-not-accepted",
             Error::NoSession if contact.is_some() => "error-no-session",

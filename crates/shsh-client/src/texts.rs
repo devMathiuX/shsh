@@ -70,8 +70,14 @@ impl Texts {
     }
 
     pub fn with(&self, id: &str, argument: &str, value: &str) -> String {
+        self.with_all(id, &[(argument, value)])
+    }
+
+    pub fn with_all(&self, id: &str, values: &[(&str, &str)]) -> String {
         let mut arguments = FluentArgs::new();
-        arguments.set(argument, value.to_owned());
+        for (argument, value) in values {
+            arguments.set(argument.to_string(), value.to_string());
+        }
         self.format(id, Some(&arguments))
     }
 
@@ -119,7 +125,7 @@ mod tests {
 
     #[test]
     fn the_code_and_the_files_use_the_same_messages() {
-        const PREFIXES: [&str; 14] = [
+        const PREFIXES: [&str; 19] = [
             "status-",
             "setup-",
             "unlock-",
@@ -134,6 +140,11 @@ mod tests {
             "notice-",
             "error-",
             "code-",
+            "clear-",
+            "confirm-",
+            "danger-",
+            "leave-",
+            "leaving-",
         ];
         let sources = [
             include_str!("app.rs"),
