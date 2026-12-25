@@ -2,7 +2,9 @@
 
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    thread,
+    time::Duration,
 };
 
 use arti_client::{
@@ -21,11 +23,21 @@ const HTTPS_PORT: u16 = 443;
 
 type Client = TorClient<PreferredRuntime>;
 
-/// Starts with the first connection. Dropping every copy closes its circuits.
+/// How long to wait for the tasks of Tor when its files are about to be deleted.
+const CLOSE_LIMIT: Duration = Duration::from_secs(10);
+
+/// Starts with the first connection. Closing it, or dropping every copy, ends its circuits.
 #[derive(Clone)]
 pub struct Tor {
     folder: PathBuf,
-    running: Arc<Mutex<Option<Running>>>,
+    state: Arc<Mutex<State>>,
+}
+
+#[derive(Default)]
+struct State {
+    running: Option<Running>,
+    /// Whoever still has a copy cannot start it again.
+    closed: bool,
 }
 
 struct Running {
@@ -65,7 +77,7 @@ impl Tor {
     pub fn new(folder: PathBuf) -> Self {
         Self {
             folder,
-            running: Arc::default(),
+            state: Arc::default(),
         }
     }
 
@@ -75,12 +87,42 @@ impl Tor {
         let Ok(client) = self.client() else {
             return;
         };
-        let running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(runtime) = running.as_ref().and_then(|r| r.runtime.as_ref()) {
+        let state = self.lock();
+        if let Some(runtime) = state.running.as_ref().and_then(|r| r.runtime.as_ref()) {
             runtime.spawn(async move {
                 let _ = client.bootstrap().await;
             });
         }
+    }
+
+    /// Ends it for every copy, without waiting for what it was doing.
+    pub fn close(&self) {
+        drop(self.take());
+    }
+
+    /// Ends it for every copy, and waits until its files are not in use. A task that is
+    /// busy checking what it downloaded can take a moment to stop.
+    pub fn close_and_wait(&self) {
+        let Some(mut running) = self.take() else {
+            return;
+        };
+        let Some(runtime) = running.runtime.take() else {
+            return;
+        };
+        drop(running);
+        // Waiting is not allowed in a thread that runs asynchronous tasks.
+        let waiting = thread::spawn(move || runtime.shutdown_timeout(CLOSE_LIMIT));
+        let _ = waiting.join();
+    }
+
+    fn take(&self) -> Option<Running> {
+        let mut state = self.lock();
+        state.closed = true;
+        state.running.take()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Joins the network, or waits for whoever is already doing it.
@@ -102,8 +144,11 @@ impl Tor {
 
     fn client(&self) -> Result<Arc<Client>, Failure> {
         // Several connections start together, and only one of them can create it.
-        let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(running) = &*running {
+        let mut state = self.lock();
+        if state.closed {
+            return Err(Failure::Unavailable);
+        }
+        if let Some(running) = &state.running {
             return Ok(Arc::clone(&running.client));
         }
         let config = TorClientConfigBuilder::from_directories(
@@ -131,7 +176,7 @@ impl Tor {
                 return Err(error.into());
             }
         };
-        *running = Some(Running {
+        state.running = Some(Running {
             client: Arc::clone(&client),
             runtime: Some(runtime),
         });
@@ -185,8 +230,6 @@ impl Subscriber for EndWatcher {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use tokio::time::timeout;
 
     use super::*;
@@ -228,24 +271,41 @@ mod tests {
         tor.prepare();
         let _ = timeout(Duration::from_secs(1), tor.start()).await;
         assert!(files.tor().exists());
-        drop(tor);
+        tor.close_and_wait();
         files.delete_everything().unwrap();
         assert!(!files.tor().exists());
         // Linux deletes open files, so there it has to be looked for.
         #[cfg(target_os = "linux")]
         {
-            let is_open = || {
-                let open = std::fs::read_dir("/proc/self/fd").unwrap();
-                open.filter_map(|file| std::fs::read_link(file.ok()?.path()).ok())
-                    .any(|path| path.starts_with(files.tor()))
-            };
-            for _ in 0..60 {
-                if !is_open() {
-                    return;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-            panic!("Tor still has its files open");
+            let open = std::fs::read_dir("/proc/self/fd").unwrap();
+            let paths = open.filter_map(|file| std::fs::read_link(file.ok()?.path()).ok());
+            let open: Vec<_> = paths.filter(|path| path.starts_with(files.tor())).collect();
+            assert!(open.is_empty(), "still open: {open:?}");
         }
+        assert_eq!(tor.start().await, Err(Failure::Unavailable));
+        assert!(!files.tor().exists(), "a copy started it again");
+    }
+
+    /// Checking what was downloaded can keep a task busy for a while.
+    #[tokio::test]
+    async fn closing_it_waits_for_a_busy_task() {
+        let folder = tempfile::tempdir().unwrap();
+        let tor = Tor::new(folder.path().join("tor"));
+        tor.client().unwrap();
+        let (started, has_started) = std::sync::mpsc::channel();
+        let held = Arc::new(());
+        let used = Arc::clone(&held);
+        let state = tor.lock();
+        let runtime = state.running.as_ref().unwrap().runtime.as_ref().unwrap();
+        runtime.spawn(async move {
+            started.send(()).unwrap();
+            thread::sleep(Duration::from_millis(500));
+            std::future::pending::<()>().await;
+            drop(used);
+        });
+        drop(state);
+        has_started.recv().unwrap();
+        tor.close_and_wait();
+        assert_eq!(Arc::strong_count(&held), 1);
     }
 }

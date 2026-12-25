@@ -324,6 +324,7 @@ impl App {
 
     /// Ends every circuit. The next connection starts Tor again.
     fn close_tor(&mut self) {
+        self.tor.close();
         self.tor = Tor::new(self.files.tor());
     }
 
@@ -791,6 +792,8 @@ impl App {
     /// Destroys everything on this device and goes back to the start.
     fn delete_files(&mut self, notice: &str) {
         self.links.close_all();
+        // Windows does not delete files that are in use.
+        self.tor.close_and_wait();
         self.close_tor();
         let start = Screen::Setup(Setup::new(Step::Language));
         if let Screen::Chats(chats) = std::mem::replace(&mut self.screen, start) {
