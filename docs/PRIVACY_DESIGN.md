@@ -1,6 +1,6 @@
 # Ocultar la IP y quién habla con quién
 
-Estado: **propuesta, sin aprobar**. No hay código de esto todavía. Al aprobarse, sus cambios pasan a [`THREAT_MODEL.md`](THREAT_MODEL.md) y [`PROTOCOL.md`](PROTOCOL.md), y este archivo se elimina.
+Estado: aprobado el 25 de diciembre de 2026, **sin implementar**. Hasta que exista el código valen los documentos actuales. Los cambios pasan a [`THREAT_MODEL.md`](THREAT_MODEL.md) y [`PROTOCOL.md`](PROTOCOL.md) junto con él, y este archivo se elimina.
 
 ## En pocas líneas
 
