@@ -52,6 +52,24 @@ async fn the_first_start_explains_every_mistake() {
     ana.wait_for("● conectado").await;
 }
 
+/// It never waits, so nothing gets to connect.
+#[tokio::test]
+async fn the_public_server_is_used_unless_another_is_typed() {
+    let mut ana = Person::new(80, 24);
+    ana.press(KeyCode::Enter);
+    print!("{}", ana.screen());
+    assert!(ana.words().contains("Enter para usar shsh-chat.fly.dev"));
+    ana.press(KeyCode::Enter);
+    assert!(ana.words().contains("Conectando con shsh-chat.fly.dev"));
+    ana.press(KeyCode::Esc);
+
+    for _ in 0.."shsh-chat.fly.dev".len() {
+        ana.press(KeyCode::Backspace);
+    }
+    ana.write("chat.example.org");
+    assert!(ana.words().contains("Conectando con chat.example.org"));
+}
+
 #[tokio::test]
 async fn the_suggested_password_works() {
     let server = TestServer::start().await;
@@ -149,8 +167,7 @@ async fn requests_can_be_rejected_and_contacts_blocked() {
     let mut eva = Person::registered("eva", &server, SIZE).await;
     let (mut ana, mut beto) = ana_and_beto(&server, SIZE).await;
     eva.write("/agregar beto");
-    eva.wait_a_moment().await;
-    beto.wait_for("eva quiere hablar con vos").await;
+    beto.wait_with(&mut eva, "eva quiere hablar con vos").await;
     beto.press(KeyCode::Esc);
     beto.press(KeyCode::Down);
     beto.press(KeyCode::Enter);

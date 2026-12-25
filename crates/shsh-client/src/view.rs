@@ -12,7 +12,10 @@ use shsh_core::contacts::{Contact, Status};
 use unicode_width::UnicodeWidthStr;
 
 use crate::{
-    app::{Answer, App, Chats, Danger, Mark, Network, OpenChat, Popup, Screen, Setup, Step},
+    app::{
+        Answer, App, Chats, DEFAULT_SERVER, Danger, Mark, Network, OpenChat, Popup, Screen, Setup,
+        Step,
+    },
     commands::{self, COMMANDS, Definition, show_expiry},
     input::Input,
     texts::{Language, Texts},
@@ -193,7 +196,8 @@ fn draw_setup(frame: &mut Frame, texts: &Texts, theme: Theme, setup: &Setup, not
     };
     above.extend(lines(&texts.get(question), width, BOLD));
     if let Some(hint) = hint {
-        above.extend(lines(&texts.get(hint), width, theme.quiet()));
+        let hint = texts.with(hint, "server", DEFAULT_SERVER);
+        above.extend(lines(&hint, width, theme.quiet()));
     }
     let mut below = Vec::new();
     match setup.step {
