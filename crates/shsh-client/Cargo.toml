@@ -12,6 +12,7 @@ name = "shsh"
 path = "src/main.rs"
 
 [dependencies]
+arti-client.workspace = true
 crossterm.workspace = true
 directories.workspace = true
 fluent-bundle.workspace = true
@@ -26,6 +27,8 @@ shsh-core.workspace = true
 shsh-proto.workspace = true
 tokio.workspace = true
 tokio-tungstenite = { workspace = true, features = ["rustls-tls-native-roots"] }
+tor-rtcompat.workspace = true
+tracing.workspace = true
 unic-langid.workspace = true
 unicode-segmentation.workspace = true
 unicode-width.workspace = true

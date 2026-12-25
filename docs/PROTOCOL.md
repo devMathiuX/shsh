@@ -16,7 +16,9 @@ Los valores marcados como *inicial* son configurables o se pueden ajustar sin ca
 ## 1. Transporte
 
 - WebSocket sobre TLS, en la ruta `/v1/ws`. Solo se admiten tramas binarias.
-- `ws://` se acepta solo hacia localhost y en compilaciones de desarrollo.
+- El cliente se conecta siempre a través de Tor, con un cliente de Tor incluido en el programa. Si Tor no está disponible, no se conecta: nunca lo hace de forma directa. El nombre del servidor se resuelve dentro de Tor.
+- Cada conexión usa un circuito de Tor propio, que no comparte con ninguna otra.
+- `ws://`, sin Tor, se acepta solo hacia localhost y en compilaciones de desarrollo.
 - Cada trama es un byte de versión, con valor `1`, seguido de un valor serializado con `postcard`.
 - El cliente acepta los certificados que acepta el sistema operativo. No hay una opción para ignorar un certificado inválido.
 - Tamaño máximo de trama: 16 KiB. Se comprueba antes de analizarla.

@@ -1,20 +1,27 @@
-//! The connection to the server: WebSocket over TLS.
+//! The connection to the server: WebSocket over TLS, through Tor.
 
 use std::{io, time::Duration};
 
 use futures_util::{SinkExt, StreamExt};
 use shsh_proto::{names::ServerName, transport::MAX_FRAME_LEN};
 use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    net::TcpStream,
     sync::mpsc,
     task::JoinHandle,
     time::{Instant, timeout, timeout_at},
 };
 use tokio_tungstenite::{
-    connect_async_with_config,
+    MaybeTlsStream, WebSocketStream, client_async_tls_with_config,
     tungstenite::{Error, Message, error::TlsError, protocol::WebSocketConfig},
 };
 
-const CONNECT_LIMIT: Duration = Duration::from_secs(15);
+use crate::tor::{Failure, Tor};
+
+/// The first time, Tor has to download the list of its relays.
+const TOR_LIMIT: Duration = Duration::from_secs(120);
+/// Building a circuit usually takes a second, but some attempts are much slower.
+const CONNECT_LIMIT: Duration = Duration::from_secs(60);
 /// The server sends something every 30 seconds.
 const SILENCE_LIMIT: Duration = Duration::from_secs(90);
 const SEND_LIMIT: Duration = Duration::from_secs(30);
@@ -32,6 +39,10 @@ pub enum LinkEvent {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reason {
+    /// There is no way into the Tor network. Nothing connects without it.
+    NoTor,
+    /// The Tor network does not accept this version anymore.
+    OldTor,
     Unreachable,
     /// The certificate is not valid for this server. There is no way to ignore it.
     Untrusted,
@@ -46,12 +57,15 @@ pub struct Link {
 }
 
 impl Link {
-    pub fn open(server: &ServerName) -> Self {
+    pub fn open(server: &ServerName, tor: &Tor) -> Self {
         let (frames, to_send) = mpsc::unbounded_channel();
         let (report, events) = mpsc::channel(EVENTS);
-        let address = address(server);
+        let (server, tor) = (server.clone(), tor.clone());
         let task = tokio::spawn(async move {
-            let reason = run(&address, to_send, &report).await;
+            let reason = match connect(&server, &tor, cfg!(debug_assertions)).await {
+                Ok(socket) => run(socket, to_send, &report).await,
+                Err(reason) => reason,
+            };
             let _ = report.send(LinkEvent::Closed(reason)).await;
         });
         Self {
@@ -80,35 +94,68 @@ impl Drop for Link {
     }
 }
 
-fn address(server: &ServerName) -> String {
-    let scheme = if is_plain(server, cfg!(debug_assertions)) {
-        "ws"
-    } else {
-        "wss"
-    };
-    format!("{scheme}://{server}/v1/ws", server = server.as_str())
-}
-
 /// Only a development build, and only on this same device, can do without TLS.
 fn is_plain(server: &ServerName, development: bool) -> bool {
     let host = server.as_str().split_once(':').map(|(host, _)| host);
     development && matches!(host, Some("localhost" | "127.0.0.1"))
 }
 
-async fn run(
-    address: &str,
-    mut to_send: mpsc::UnboundedReceiver<Vec<u8>>,
-    report: &mpsc::Sender<LinkEvent>,
-) -> Reason {
+trait Stream: AsyncRead + AsyncWrite + Send + Unpin {}
+impl<T: AsyncRead + AsyncWrite + Send + Unpin> Stream for T {}
+
+type Socket = WebSocketStream<MaybeTlsStream<Box<dyn Stream>>>;
+
+/// This is the only place that opens connections. All of them go through Tor, except to
+/// a server on this same device while developing.
+async fn connect(server: &ServerName, tor: &Tor, development: bool) -> Result<Socket, Reason> {
+    if is_plain(server, development) {
+        let open = async {
+            let stream = TcpStream::connect(server.as_str())
+                .await
+                .map_err(|_| Reason::Unreachable)?;
+            greet("ws", server, Box::new(stream)).await
+        };
+        return timeout(CONNECT_LIMIT, open)
+            .await
+            .unwrap_or(Err(Reason::Unreachable));
+    }
+
+    match timeout(TOR_LIMIT, tor.start()).await {
+        Ok(Ok(())) => {}
+        Ok(Err(Failure::Outdated)) => return Err(Reason::OldTor),
+        Ok(Err(Failure::Unavailable)) | Err(_) => return Err(Reason::NoTor),
+    }
+    let open = async {
+        let stream = tor.connect(server).await.map_err(|_| Reason::Unreachable)?;
+        greet("wss", server, Box::new(stream)).await
+    };
+    timeout(CONNECT_LIMIT, open)
+        .await
+        .unwrap_or(Err(Reason::Unreachable))
+}
+
+/// Starts TLS, if the scheme has it, and the WebSocket.
+async fn greet(
+    scheme: &str,
+    server: &ServerName,
+    stream: Box<dyn Stream>,
+) -> Result<Socket, Reason> {
+    let address = format!("{scheme}://{}/v1/ws", server.as_str());
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_FRAME_LEN))
         .max_frame_size(Some(MAX_FRAME_LEN));
-    let connect = connect_async_with_config(address, Some(config), true);
-    let mut socket = match timeout(CONNECT_LIMIT, connect).await {
-        Ok(Ok((socket, _))) => socket,
-        Ok(Err(error)) if is_untrusted(&error) => return Reason::Untrusted,
-        _ => return Reason::Unreachable,
-    };
+    match client_async_tls_with_config(address, stream, Some(config), None).await {
+        Ok((socket, _)) => Ok(socket),
+        Err(error) if is_untrusted(&error) => Err(Reason::Untrusted),
+        Err(_) => Err(Reason::Unreachable),
+    }
+}
+
+async fn run(
+    mut socket: Socket,
+    mut to_send: mpsc::UnboundedReceiver<Vec<u8>>,
+    report: &mpsc::Sender<LinkEvent>,
+) -> Reason {
     if report.send(LinkEvent::Connected).await.is_err() {
         return Reason::Lost;
     }
@@ -204,12 +251,30 @@ mod tests {
                 .is_ok()
         });
 
-        let (_frames, to_send) = mpsc::unbounded_channel();
-        let (report, mut events) = mpsc::channel(1);
-        let address = format!("wss://localhost:{port}/v1/ws");
-        assert_eq!(run(&address, to_send, &report).await, Reason::Untrusted);
-        drop(report);
-        assert_eq!(events.recv().await, None);
+        let name = format!("localhost:{port}").parse().unwrap();
+        let stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let result = greet("wss", &name, Box::new(stream)).await;
+        assert_eq!(result.err(), Some(Reason::Untrusted));
         assert!(!server.await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn without_tor_nothing_connects() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = listener.local_addr().unwrap().to_string().parse().unwrap();
+        // Tor cannot keep its files where there is already something else.
+        let blocked = tempfile::NamedTempFile::new().unwrap();
+        let tor = Tor::new(blocked.path().to_owned());
+
+        let result = connect(&server, &tor, false).await;
+        assert_eq!(result.err(), Some(Reason::NoTor));
+        let moment = Duration::from_millis(200);
+        assert!(timeout(moment, listener.accept()).await.is_err());
+        // The same server does get a connection when it is allowed.
+        let (_, accepted) = tokio::join!(
+            timeout(moment, connect(&server, &tor, true)),
+            timeout(moment, listener.accept())
+        );
+        assert!(accepted.is_ok());
     }
 }

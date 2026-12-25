@@ -18,7 +18,7 @@ setup-suggestion-keys = Tab: usar esta frase · Ctrl+N: otra
 setup-repeat = Repetí la contraseña
 setup-keys = Enter: seguir · Esc: volver · Ctrl+C: salir
 setup-language-keys = ↑ ↓: elegir · Enter: seguir · Ctrl+C: salir
-setup-connecting = Conectando con { $server }…
+setup-connecting = Conectando con { $server } por Tor…
 setup-creating = Creando tus claves…
 
 # Ingreso
@@ -140,6 +140,8 @@ error-username-taken = Ese nombre no está disponible. Elegí otro.
 error-in-use = Shsh ya está abierto en otra ventana.
 error-damaged = El archivo de datos está dañado o es de otra versión.
 error-local = No se pudieron guardar los datos en este equipo. La conexión se cerró para no perder mensajes.
+error-tor = No se pudo entrar a la red Tor. Shsh no se conecta sin ella.
+error-tor-old = Esta versión de Shsh es demasiado vieja para la red Tor. Instalá una nueva.
 error-unreachable = No se pudo conectar con el servidor.
 error-certificate = El certificado del servidor no es de confianza. No se envió nada.
 error-lost = Se cortó la conexión. Lo que escribas se envía cuando vuelva.
