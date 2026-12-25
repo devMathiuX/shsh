@@ -167,8 +167,7 @@ async fn requests_can_be_rejected_and_contacts_blocked() {
     let mut eva = Person::registered("eva", &server, SIZE).await;
     let (mut ana, mut beto) = ana_and_beto(&server, SIZE).await;
     eva.write("/agregar beto");
-    eva.wait_a_moment().await;
-    beto.wait_for("eva quiere hablar con vos").await;
+    beto.wait_with(&mut eva, "eva quiere hablar con vos").await;
     beto.press(KeyCode::Esc);
     beto.press(KeyCode::Down);
     beto.press(KeyCode::Enter);

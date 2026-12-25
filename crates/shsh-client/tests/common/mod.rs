@@ -279,6 +279,22 @@ impl Person {
         }
     }
 
+    /// Waits while the application of the other person also runs. What that person did can
+    /// still need a connection, however long a slow machine takes to open it.
+    pub async fn wait_with(&mut self, other: &mut Self, text: &str) {
+        let wait = async {
+            while !self.words().contains(text) {
+                tokio::select! {
+                    event = self.app.next_link_event() => self.app.link_event(event),
+                    event = other.app.next_link_event() => other.app.link_event(event),
+                }
+            }
+        };
+        if timeout(PATIENCE, wait).await.is_err() {
+            panic!("«{text}» did not appear:\n{}", self.screen());
+        }
+    }
+
     /// Waits until the server has everything that this person wrote. The first message
     /// needs a connection to the mailbox of the contact.
     pub async fn sent(&mut self) {
@@ -331,12 +347,13 @@ pub async fn ana_and(name: &str, server: &TestServer, size: (u16, u16)) -> (Pers
         }
     };
     timeout(PATIENCE, ask).await.unwrap();
-    beto.wait_for("ana quiere hablar con vos").await;
+    beto.wait_with(&mut ana, "ana quiere hablar con vos").await;
     beto.press(KeyCode::Enter);
     beto.press(KeyCode::Down);
     beto.press(KeyCode::Enter);
+    let accepted = format!("{name} aceptó tu solicitud");
+    ana.wait_with(&mut beto, &accepted).await;
     beto.wait_a_moment().await;
-    ana.wait_for(&format!("{name} aceptó tu solicitud")).await;
     ana.press(KeyCode::Enter);
     (ana, beto)
 }
