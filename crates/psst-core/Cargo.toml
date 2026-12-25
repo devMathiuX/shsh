@@ -1,0 +1,8 @@
+[package]
+name = "psst-core"
+description = "Encryption, storage and application logic for Psst"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
