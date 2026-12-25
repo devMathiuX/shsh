@@ -6,7 +6,8 @@ Cada idea necesita una decisión antes de entrar en una fase.
 |---|---|
 | Olm versión 2 | Autentica con el HMAC completo; hoy es experimental en `vodozemac` |
 | Intercambio de claves resistente a computación cuántica | Olm no protege contra tráfico grabado hoy y descifrado en el futuro |
-| Ocultar el remitente al servidor | Reduciría los metadatos, pero complica los límites contra abusos |
+| Ocultar la IP y el remitente al servidor | Hay una propuesta en [`PRIVACY_DESIGN.md`](PRIVACY_DESIGN.md) |
+| Puentes de Tor | Permitirían usar Shsh en redes que bloquean Tor, si se aprueba la propuesta anterior |
 | Registro por invitación | Reduciría las cuentas falsas en servidores privados |
 | Registro público y verificable de claves | Ayudaría a detectar un servidor que entrega claves falsas |
 | Conservar una copia propia antes de un borrado ajeno | Ayudaría en casos de acoso, pero contradice el borrado para ambos |
