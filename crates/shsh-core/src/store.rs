@@ -13,7 +13,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, pa
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use shsh_proto::{
-    IdentityKeys,
+    IdentityKeys, SignedKey,
     content::{MessageId, Text},
     names::{ServerName, Username},
     signing,
@@ -80,6 +80,8 @@ pub struct AccountRecord {
     pub server: ServerName,
     pub username: Username,
     pub account: Account,
+    /// The current fallback key, while the server has not confirmed that it has it.
+    pub unconfirmed_fallback: Option<SignedKey>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -217,17 +219,27 @@ impl Records<'_> {
             self.connection
                 .query_row("SELECT sealed FROM account", [], |row| row.get(0))?;
         let bytes = self.master.open(&context("account", &[])?, &sealed)?;
-        let (server, username, pickle): (ServerName, Username, AccountPickle) =
-            serde_json::from_slice(&bytes).map_err(|_| Error::CorruptDatabase)?;
+        let (server, username, pickle, unconfirmed_fallback): (
+            ServerName,
+            Username,
+            AccountPickle,
+            Option<SignedKey>,
+        ) = serde_json::from_slice(&bytes).map_err(|_| Error::CorruptDatabase)?;
         Ok(AccountRecord {
             server,
             username,
             account: Account::from_pickle(pickle),
+            unconfirmed_fallback,
         })
     }
 
     pub fn save_account(&self, account: &AccountRecord) -> Result<()> {
-        let value = (&account.server, &account.username, account.account.pickle());
+        let value = (
+            &account.server,
+            &account.username,
+            account.account.pickle(),
+            &account.unconfirmed_fallback,
+        );
         // Olm states need a self-describing format, which `postcard` is not.
         let bytes = Zeroizing::new(serde_json::to_vec(&value).map_err(|_| Error::Encryption)?);
         let sealed = self.master.seal(&context("account", &[])?, &bytes)?;

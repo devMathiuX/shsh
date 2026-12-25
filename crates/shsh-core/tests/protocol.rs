@@ -127,6 +127,21 @@ fn a_message_is_tied_to_its_sender() {
 }
 
 #[test]
+fn published_keys_are_never_reused_or_lost() {
+    let mut ana = Person::new("ana");
+    let first = ana.profile().generate_one_time_keys(3).unwrap();
+    let second = ana.profile().generate_one_time_keys(3).unwrap();
+    assert_eq!((first.len(), second.len()), (3, 3));
+    assert!(first.iter().all(|key| !second.contains(key)));
+
+    let fallback = ana.profile().rotate_fallback_key().unwrap();
+    ana.reopen();
+    assert_eq!(ana.profile().rotate_fallback_key().unwrap(), fallback);
+    ana.profile().confirm_fallback_key().unwrap();
+    assert_ne!(ana.profile().rotate_fallback_key().unwrap(), fallback);
+}
+
+#[test]
 fn both_people_see_the_same_verification_code() {
     let (mut ana, mut beto) = ana_and_beto();
     let seen_by_ana = ana.profile().verification_code(&beto.name).unwrap();

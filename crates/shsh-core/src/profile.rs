@@ -7,7 +7,7 @@ use std::path::Path;
 
 use secrecy::SecretString;
 use shsh_proto::{
-    IdentityKeys,
+    IdentityKeys, KeyKind, Signature, SignedIdentity, SignedKey,
     content::{Body, ContentError, Envelope, MAX_TEXT_LEN, MessageId, Text},
     names::{ServerName, Username},
 };
@@ -15,7 +15,7 @@ use vodozemac::olm::{Account, OlmMessage};
 
 use crate::{
     Error, Result,
-    identity::{KeyKind, SignedIdentity, SignedKey, VerifiedIdentity, VerifiedKey, identity_keys},
+    identity::{self, Purpose, VerifiedIdentity, VerifiedKey, identity_keys},
     session::{self, StoredSession},
     store::{AccountRecord, ContactRecord, MessageRecord, OutboxRecord, Records, Store},
     vault::random,
@@ -82,6 +82,7 @@ impl Profile {
             server,
             username,
             account: Account::new(),
+            unconfirmed_fallback: None,
         };
         let store = Store::create(path, password, &account)?;
         Ok(Self::new(store, account))
@@ -112,46 +113,72 @@ impl Profile {
 
     pub fn signed_identity(&mut self) -> Result<SignedIdentity> {
         let account = self.store.transaction(|records| records.account())?;
-        SignedIdentity::sign(&account.account, &account.server, &account.username)
+        identity::sign_identity(&account.account, &account.server, &account.username)
     }
 
-    /// Creates one-time keys and returns every key not yet marked as published.
+    /// Signs a challenge from the server this profile belongs to.
+    pub fn sign_challenge(&mut self, purpose: Purpose, challenge: &[u8; 32]) -> Result<Signature> {
+        let account = self.store.transaction(|records| records.account())?;
+        identity::sign_challenge(
+            &account.account,
+            &account.server,
+            &account.username,
+            purpose,
+            challenge,
+        )
+    }
+
+    /// Creates one-time keys to publish. Each one is returned only once.
+    ///
+    /// If the server's answer is lost, create new ones. Publishing a key again could
+    /// give it to two people, because the server forgets the keys it hands out.
     pub fn generate_one_time_keys(&mut self, count: usize) -> Result<Vec<SignedKey>> {
         self.store.transaction(|records| {
             let mut record = records.account()?;
             record.account.generate_one_time_keys(count);
-            records.save_account(&record)?;
-            record
+            let keys = record
                 .account
                 .one_time_keys()
                 .into_values()
                 .map(|key| sign_key(&record, KeyKind::OneTime, key))
-                .collect()
+                .collect();
+            record.account.mark_keys_as_published();
+            records.save_account(&record)?;
+            keys
         })
     }
 
-    /// Replaces the fallback key. Only the previous one keeps working, so every pending
-    /// message has to be processed first.
+    /// Replaces the fallback key and returns the new one to publish.
+    ///
+    /// It returns the same key until [`Self::confirm_fallback_key`]. Otherwise, failed
+    /// attempts could discard the private key of the one the server still hands out.
+    /// Only the previous key keeps working, so process every pending message first.
     pub fn rotate_fallback_key(&mut self) -> Result<SignedKey> {
         self.store.transaction(|records| {
             let mut record = records.account()?;
+            if let Some(key) = record.unconfirmed_fallback {
+                return Ok(key);
+            }
             record.account.generate_fallback_key();
-            records.save_account(&record)?;
             let key = record
                 .account
                 .fallback_key()
                 .into_values()
                 .next()
                 .ok_or(Error::Encryption)?;
-            sign_key(&record, KeyKind::Fallback, key)
+            let key = sign_key(&record, KeyKind::Fallback, key)?;
+            record.account.mark_keys_as_published();
+            record.unconfirmed_fallback = Some(key.clone());
+            records.save_account(&record)?;
+            Ok(key)
         })
     }
 
-    /// Call it when the server confirms that it stored the keys.
-    pub fn mark_keys_as_published(&mut self) -> Result<()> {
+    /// Call it when the server confirms that it stored the fallback key.
+    pub fn confirm_fallback_key(&mut self) -> Result<()> {
         self.store.transaction(|records| {
             let mut record = records.account()?;
-            record.account.mark_keys_as_published();
+            record.unconfirmed_fallback = None;
             records.save_account(&record)
         })
     }
@@ -450,5 +477,5 @@ fn sign_key(
     kind: KeyKind,
     key: vodozemac::Curve25519PublicKey,
 ) -> Result<SignedKey> {
-    SignedKey::sign(&record.account, &record.server, &record.username, kind, key)
+    identity::sign_key(&record.account, &record.server, &record.username, kind, key)
 }

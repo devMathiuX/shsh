@@ -4,44 +4,13 @@
 //! one is to check its signature. The compiler enforces that no check is skipped.
 
 use shsh_proto::{
-    IdentityKeys,
+    IdentityKeys, KeyKind, Signature, SignedIdentity, SignedKey,
     names::{ServerName, Username},
     signing,
 };
 use vodozemac::{Curve25519PublicKey, Ed25519PublicKey, Ed25519Signature, olm::Account};
 
 use crate::{Error, Result};
-
-/// An account's public identity as published on a server.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SignedIdentity {
-    pub username: Username,
-    pub keys: IdentityKeys,
-    pub signature: [u8; 64],
-}
-
-/// A one-time or fallback key as published on a server.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SignedKey {
-    pub kind: KeyKind,
-    pub key: [u8; 32],
-    pub signature: [u8; 64],
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum KeyKind {
-    OneTime,
-    Fallback,
-}
-
-impl KeyKind {
-    fn domain(self) -> &'static str {
-        match self {
-            Self::OneTime => signing::ONE_TIME_KEY,
-            Self::Fallback => signing::FALLBACK_KEY,
-        }
-    }
-}
 
 /// An identity whose own signature is valid. It still has to be pinned or compared.
 #[derive(Clone, Debug)]
@@ -58,54 +27,81 @@ pub struct VerifiedKey {
     pub(crate) key: Curve25519PublicKey,
 }
 
-impl SignedIdentity {
-    pub(crate) fn sign(
-        account: &Account,
-        server: &ServerName,
-        username: &Username,
-    ) -> Result<Self> {
-        let keys = identity_keys(account);
-        let signature = account.sign(identity_bytes(server, username, &keys)?);
-        Ok(Self {
-            username: username.clone(),
-            keys,
-            signature: signature.to_bytes(),
-        })
-    }
-
-    pub fn verify(&self, server: &ServerName) -> Result<VerifiedIdentity> {
-        verify(
-            &self.keys,
-            &identity_bytes(server, &self.username, &self.keys)?,
-            &self.signature,
-        )?;
-        Ok(VerifiedIdentity {
-            server: server.clone(),
-            username: self.username.clone(),
-            keys: self.keys,
-        })
-    }
+/// What an account proves by signing a challenge from the server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Purpose {
+    Register,
+    Login,
+    DeleteAccount,
 }
 
-impl SignedKey {
-    pub(crate) fn sign(
-        account: &Account,
-        server: &ServerName,
-        username: &Username,
-        kind: KeyKind,
-        key: Curve25519PublicKey,
-    ) -> Result<Self> {
-        let key = key.to_bytes();
-        let signature = account.sign(key_bytes(server, username, kind, &key)?);
-        Ok(Self {
-            kind,
-            key,
-            signature: signature.to_bytes(),
-        })
-    }
+pub(crate) fn sign_identity(
+    account: &Account,
+    server: &ServerName,
+    username: &Username,
+) -> Result<SignedIdentity> {
+    let keys = identity_keys(account);
+    let signature = account.sign(identity_bytes(server, username, &keys)?);
+    Ok(SignedIdentity {
+        username: username.clone(),
+        keys,
+        signature: Signature(signature.to_bytes()),
+    })
+}
+
+pub(crate) fn sign_key(
+    account: &Account,
+    server: &ServerName,
+    username: &Username,
+    kind: KeyKind,
+    key: Curve25519PublicKey,
+) -> Result<SignedKey> {
+    let key = key.to_bytes();
+    let signature = account.sign(key_bytes(server, username, kind, &key)?);
+    Ok(SignedKey {
+        kind,
+        key,
+        signature: Signature(signature.to_bytes()),
+    })
+}
+
+pub(crate) fn sign_challenge(
+    account: &Account,
+    server: &ServerName,
+    username: &Username,
+    purpose: Purpose,
+    challenge: &[u8; 32],
+) -> Result<Signature> {
+    let keys = identity_keys(account);
+    let bytes = challenge_bytes(server, username, &keys, purpose, challenge)?;
+    Ok(Signature(account.sign(bytes).to_bytes()))
 }
 
 impl VerifiedIdentity {
+    pub fn check(signed: &SignedIdentity, server: &ServerName) -> Result<Self> {
+        verify(
+            &signed.keys,
+            &identity_bytes(server, &signed.username, &signed.keys)?,
+            &signed.signature,
+        )?;
+        Ok(Self {
+            server: server.clone(),
+            username: signed.username.clone(),
+            keys: signed.keys,
+        })
+    }
+
+    /// Checks that whoever holds the private key signed this challenge for this purpose.
+    pub fn check_challenge(
+        &self,
+        purpose: Purpose,
+        challenge: &[u8; 32],
+        signature: &Signature,
+    ) -> Result<()> {
+        let bytes = challenge_bytes(&self.server, &self.username, &self.keys, purpose, challenge)?;
+        verify(&self.keys, &bytes, signature)
+    }
+
     pub fn username(&self) -> &Username {
         &self.username
     }
@@ -147,14 +143,39 @@ fn identity_bytes(
     )?)
 }
 
+fn challenge_bytes(
+    server: &ServerName,
+    username: &Username,
+    keys: &IdentityKeys,
+    purpose: Purpose,
+    challenge: &[u8; 32],
+) -> Result<Vec<u8>> {
+    let (server, username) = (server.as_str().as_bytes(), username.as_str().as_bytes());
+    let bytes = match purpose {
+        Purpose::Register => signing::encode(
+            signing::REGISTER,
+            &[server, username, challenge, &keys.ed25519, &keys.curve25519],
+        ),
+        Purpose::Login => signing::encode(signing::LOGIN, &[server, username, challenge]),
+        Purpose::DeleteAccount => {
+            signing::encode(signing::DELETE_ACCOUNT, &[server, username, challenge])
+        }
+    };
+    Ok(bytes?)
+}
+
 fn key_bytes(
     server: &ServerName,
     username: &Username,
     kind: KeyKind,
     key: &[u8; 32],
 ) -> Result<Vec<u8>> {
+    let domain = match kind {
+        KeyKind::OneTime => signing::ONE_TIME_KEY,
+        KeyKind::Fallback => signing::FALLBACK_KEY,
+    };
     Ok(signing::encode(
-        kind.domain(),
+        domain,
         &[
             server.as_str().as_bytes(),
             username.as_str().as_bytes(),
@@ -163,9 +184,9 @@ fn key_bytes(
     )?)
 }
 
-fn verify(signer: &IdentityKeys, message: &[u8], signature: &[u8; 64]) -> Result<()> {
+fn verify(signer: &IdentityKeys, message: &[u8], signature: &Signature) -> Result<()> {
     let key = Ed25519PublicKey::from_slice(&signer.ed25519).map_err(|_| Error::InvalidKey)?;
-    let signature = Ed25519Signature::from_slice(signature).map_err(|_| Error::InvalidKey)?;
+    let signature = Ed25519Signature::from_slice(&signature.0).map_err(|_| Error::InvalidKey)?;
     key.verify(message, &signature)
         .map_err(|_| Error::InvalidKey)
 }
@@ -180,40 +201,55 @@ mod tests {
 
     fn ana() -> (Account, SignedIdentity) {
         let account = Account::new();
-        let identity = SignedIdentity::sign(&account, &server(), &"ana".parse().unwrap()).unwrap();
+        let identity = sign_identity(&account, &server(), &"ana".parse().unwrap()).unwrap();
         (account, identity)
     }
 
     #[test]
     fn an_identity_is_valid_only_as_it_was_signed() {
         let (_, identity) = ana();
-        assert!(identity.verify(&server()).is_ok());
-        assert!(
-            identity
-                .verify(&"evil.example.org".parse().unwrap())
-                .is_err()
-        );
+        assert!(VerifiedIdentity::check(&identity, &server()).is_ok());
+        assert!(VerifiedIdentity::check(&identity, &"evil.example.org".parse().unwrap()).is_err());
 
         let mut other_name = identity.clone();
         other_name.username = "eva".parse().unwrap();
-        assert!(other_name.verify(&server()).is_err());
+        assert!(VerifiedIdentity::check(&other_name, &server()).is_err());
 
         let mut other_curve_key = identity.clone();
         other_curve_key.keys.curve25519 = [7; 32];
-        assert!(other_curve_key.verify(&server()).is_err());
+        assert!(VerifiedIdentity::check(&other_curve_key, &server()).is_err());
 
         let mut other_signer = identity;
         other_signer.keys.ed25519 = ana().1.keys.ed25519;
-        assert!(other_signer.verify(&server()).is_err());
+        assert!(VerifiedIdentity::check(&other_signer, &server()).is_err());
+    }
+
+    #[test]
+    fn a_challenge_is_valid_for_one_purpose_only() {
+        let (account, identity) = ana();
+        let owner = VerifiedIdentity::check(&identity, &server()).unwrap();
+        for purpose in [Purpose::Register, Purpose::Login, Purpose::DeleteAccount] {
+            let signature =
+                sign_challenge(&account, &server(), owner.username(), purpose, &[5; 32]).unwrap();
+            for other in [Purpose::Register, Purpose::Login, Purpose::DeleteAccount] {
+                let result = owner.check_challenge(other, &[5; 32], &signature);
+                assert_eq!(result.is_ok(), other == purpose);
+            }
+            assert!(
+                owner
+                    .check_challenge(purpose, &[6; 32], &signature)
+                    .is_err()
+            );
+        }
     }
 
     #[test]
     fn a_key_needs_the_signature_of_its_owner_and_kind() {
         let (account, identity) = ana();
-        let owner = identity.verify(&server()).unwrap();
+        let owner = VerifiedIdentity::check(&identity, &server()).unwrap();
         let key = Curve25519PublicKey::from_bytes([9; 32]);
         let signed =
-            SignedKey::sign(&account, &server(), owner.username(), KeyKind::OneTime, key).unwrap();
+            sign_key(&account, &server(), owner.username(), KeyKind::OneTime, key).unwrap();
         assert!(owner.verify_key(&signed).is_ok());
 
         let mut other_kind = signed.clone();
@@ -224,7 +260,7 @@ mod tests {
         other_key.key = [8; 32];
         assert!(owner.verify_key(&other_key).is_err());
 
-        let stranger = ana().1.verify(&server()).unwrap();
+        let stranger = VerifiedIdentity::check(&ana().1, &server()).unwrap();
         assert!(stranger.verify_key(&signed).is_err());
     }
 }
