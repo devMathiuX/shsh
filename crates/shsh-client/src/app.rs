@@ -31,6 +31,8 @@ use crate::{
     tor::Tor,
 };
 
+/// The public server, for whoever does not have another one. Any other can be typed.
+pub(crate) const DEFAULT_SERVER: &str = "shsh-chat.fly.dev";
 const MAX_NAME_LEN: usize = 253;
 const MAX_PASSWORD_LEN: usize = 1024;
 /// How many lines a page key moves.
@@ -439,7 +441,10 @@ impl App {
             return;
         };
         self.notice = None;
-        let typed = setup.input.as_str().trim();
+        let typed = match (setup.step, setup.input.as_str().trim()) {
+            (Step::Server, "") => DEFAULT_SERVER,
+            (_, typed) => typed,
+        };
         let mistake = match setup.step {
             Step::Language => {
                 // It can be chosen again later, so a failure does not stop anything.
