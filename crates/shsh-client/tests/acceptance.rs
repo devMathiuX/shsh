@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{Person, TestServer, ana_and_beto};
+use common::{Person, TestServer, ana_and, ana_and_beto};
 use crossterm::event::KeyCode;
 
 const NORMAL: (u16, u16) = (80, 24);
@@ -104,4 +104,15 @@ async fn the_interface_can_be_used_in_both_sizes() {
         assert!(ana.words().contains("un mensaje bastante largo"));
         print!("{}", ana.screen());
     }
+}
+
+#[tokio::test]
+async fn a_line_of_a_message_cannot_pass_for_another_message() {
+    let server = TestServer::start().await;
+    let (mut ana, mut beatriz) = ana_and("beatriz_1", &server, SMALL).await;
+    beatriz.write("hola");
+    ana.wait_for("hola").await;
+    // With a long name, the text goes below the name.
+    let screen = ana.screen();
+    assert!(screen.contains("│ │ hola"), "{screen}");
 }

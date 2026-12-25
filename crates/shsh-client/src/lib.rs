@@ -10,7 +10,7 @@ pub mod net;
 pub mod terminal;
 pub mod texts;
 mod view;
-mod wrap;
+pub mod wrap;
 
 use std::{env, ffi::OsString, path::PathBuf, process::ExitCode, time::Duration};
 

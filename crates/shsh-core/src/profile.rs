@@ -464,6 +464,8 @@ pub(crate) fn send(
         temporary: only_in_memory,
     } = &envelope.body
     {
+        // The contact learns this ID, and must not use it for a message of theirs.
+        records.mark_message_seen(contact_id, &envelope.message_id)?;
         expires_at_ms = expires_after_secs.map(|secs| expiry(now_ms, secs));
         contact.last_number += 1;
         let record = MessageRecord {

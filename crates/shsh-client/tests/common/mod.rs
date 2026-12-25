@@ -269,13 +269,17 @@ pub fn now_ms() -> u64 {
 
 /// Two people who added each other, with their chats open.
 pub async fn ana_and_beto(server: &TestServer, size: (u16, u16)) -> (Person, Person) {
+    ana_and("beto", server, size).await
+}
+
+pub async fn ana_and(name: &str, server: &TestServer, size: (u16, u16)) -> (Person, Person) {
     let mut ana = Person::registered("ana", server, size).await;
-    let mut beto = Person::registered("beto", server, size).await;
-    // Until the server has the keys of Beto, it says that he does not exist.
+    let mut beto = Person::registered(name, server, size).await;
+    // Until the server has the keys of the other person, it says that they do not exist.
     let ask = async {
-        while !ana.words().contains("Solicitud enviada a beto") {
+        while !ana.words().contains(&format!("Solicitud enviada a {name}")) {
             beto.wait_a_moment().await;
-            ana.write("/agregar beto");
+            ana.write(&format!("/agregar {name}"));
             ana.wait_a_moment().await;
         }
     };
@@ -285,7 +289,7 @@ pub async fn ana_and_beto(server: &TestServer, size: (u16, u16)) -> (Person, Per
     beto.press(KeyCode::Down);
     beto.press(KeyCode::Enter);
     beto.wait_a_moment().await;
-    ana.wait_for("beto aceptó tu solicitud").await;
+    ana.wait_for(&format!("{name} aceptó tu solicitud")).await;
     ana.press(KeyCode::Enter);
     (ana, beto)
 }
