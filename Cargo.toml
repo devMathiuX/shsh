@@ -27,6 +27,7 @@ fluent-bundle = "0.16.0"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink"] }
 getrandom = "0.4.4"
 hmac = "0.13.0"
+hpke = { version = "0.15.3", default-features = false, features = ["alloc", "chacha", "getrandom", "hkdfsha2", "x25519"] }
 jiff = "1.1.1"
 postcard = { version = "1.2.0", default-features = false, features = ["alloc"] }
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }

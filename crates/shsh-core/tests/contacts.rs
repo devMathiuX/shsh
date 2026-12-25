@@ -6,6 +6,7 @@ use common::{NOW, Person, ana_and_beto, deliver, text_of};
 use shsh_core::{
     Error,
     contacts::{Introduction, Status},
+    profile::Delivery,
     profile::Outgoing,
     receiving::Received,
 };
@@ -117,7 +118,7 @@ fn repeating_an_accepted_request_gets_the_answer_again() {
     beto.receive(&ana, &again);
     let answer = beto.profile().pending().unwrap().remove(0);
     let received = ana.receive(&beto, &answer);
-    assert!(matches!(received, Received::New(e) if e.body == Body::ContactAccept));
+    assert!(matches!(received, Received::New(e) if matches!(e.body, Body::ContactAccept { .. })));
     assert_eq!(status(&mut ana, &beto), Status::Accepted);
 }
 
@@ -190,8 +191,9 @@ fn a_changed_identity_blocks_sending_until_the_new_code_is_compared() {
     let new_code = ana.profile().verification_code(&beto.name).unwrap();
     assert_ne!(new_code, old_code);
     ana.profile().confirm_code(&beto.name, &new_code).unwrap();
-    assert_eq!(status(&mut ana, &beto), Status::Accepted);
-    assert!(ana.profile().needs_session(&beto.name).unwrap());
+    // Nobody knows yet where to write to the new identity, so it has to answer first.
+    assert_eq!(status(&mut ana, &beto), Status::RequestSent);
+    assert!(ana.profile().needs_request(&beto.name).unwrap());
     let message = other.send(&ana, "hola");
     assert_eq!(text_of(&ana.receive(&other, &message)), "hola");
     let key = ana.one_time_key();
@@ -213,4 +215,30 @@ fn a_change_that_is_undone_still_needs_the_code() {
     ana.profile().confirm_code(&beto.name, &code).unwrap();
     let message = ana.send(&beto, "hola");
     assert_eq!(text_of(&beto.receive(&ana, &message)), "hola");
+}
+
+#[test]
+fn a_new_identity_does_not_get_what_was_for_the_old_one() {
+    let (mut ana, mut beto) = (Person::new("ana"), Person::new("beto"));
+    let hello = request(&mut ana, &mut beto);
+    receive_from_stranger(&mut beto, &mut ana, &hello);
+    let accept = beto.profile().accept_contact(&ana.name, NOW).unwrap();
+    ana.receive(&beto, &accept);
+    let route = ana.profile().route(&beto.name).unwrap();
+    assert!(route.address.is_some());
+    ana.send(&beto, "para el anterior");
+
+    let mut other = Person::new("beto");
+    ana.profile().observe_identity(&other.identity()).unwrap();
+    let code = ana.profile().verification_code(&beto.name).unwrap();
+    ana.profile().confirm_code(&beto.name, &code).unwrap();
+    assert!(ana.profile().route(&beto.name).unwrap().address.is_none());
+    assert!(ana.profile().pending().unwrap().is_empty());
+    let messages = ana.profile().messages(&beto.name).unwrap();
+    assert_eq!(messages[0].delivery, Some(Delivery::Failed));
+
+    // The next request says another mailbox, because the old identity knows the first.
+    let (identity, key) = (other.identity(), other.one_time_key());
+    ana.profile().request_contact(&identity, &key, NOW).unwrap();
+    assert_eq!(ana.profile().mailboxes().unwrap().len(), 2);
 }

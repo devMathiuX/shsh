@@ -4,7 +4,7 @@
 //! one is to check its signature. The compiler enforces that no check is skipped.
 
 use shsh_proto::{
-    IdentityKeys, KeyKind, Signature, SignedIdentity, SignedKey,
+    IdentityKeys, KeyKind, Signature, SignedIdentity, SignedKey, SignedSealingKey,
     names::{ServerName, Username},
     signing,
 };
@@ -65,6 +65,19 @@ pub(crate) fn sign_key(
     })
 }
 
+pub(crate) fn sign_sealing_key(
+    account: &Account,
+    server: &ServerName,
+    username: &Username,
+    key: [u8; 32],
+) -> Result<SignedSealingKey> {
+    let signature = account.sign(sealing_key_bytes(server, username, &key)?);
+    Ok(SignedSealingKey {
+        key,
+        signature: Signature(signature.to_bytes()),
+    })
+}
+
 pub(crate) fn sign_challenge(
     account: &Account,
     server: &ServerName,
@@ -117,6 +130,13 @@ impl VerifiedIdentity {
             owner: self.keys,
             key: Curve25519PublicKey::from_bytes(signed.key),
         })
+    }
+
+    /// Returns the key that requests for this account are sealed with.
+    pub fn verify_sealing_key(&self, signed: &SignedSealingKey) -> Result<[u8; 32]> {
+        let message = sealing_key_bytes(&self.server, &self.username, &signed.key)?;
+        verify(&self.keys, &message, &signed.signature)?;
+        Ok(signed.key)
     }
 }
 
@@ -181,6 +201,14 @@ fn key_bytes(
             username.as_str().as_bytes(),
             key,
         ],
+    )?)
+}
+
+fn sealing_key_bytes(server: &ServerName, username: &Username, key: &[u8; 32]) -> Result<Vec<u8>> {
+    let (server, username) = (server.as_str().as_bytes(), username.as_str().as_bytes());
+    Ok(signing::encode(
+        signing::SEALING_KEY,
+        &[server, username, key],
     )?)
 }
 
@@ -262,5 +290,26 @@ mod tests {
 
         let stranger = VerifiedIdentity::check(&ana().1, &server()).unwrap();
         assert!(stranger.verify_key(&signed).is_err());
+    }
+
+    #[test]
+    fn a_sealing_key_needs_the_signature_of_its_owner() {
+        let (account, identity) = ana();
+        let owner = VerifiedIdentity::check(&identity, &server()).unwrap();
+        let signed = sign_sealing_key(&account, &server(), owner.username(), [9; 32]).unwrap();
+        assert_eq!(owner.verify_sealing_key(&signed).unwrap(), [9; 32]);
+
+        let mut other_key = signed.clone();
+        other_key.key = [8; 32];
+        assert!(owner.verify_sealing_key(&other_key).is_err());
+        let stranger = VerifiedIdentity::check(&ana().1, &server()).unwrap();
+        assert!(stranger.verify_sealing_key(&signed).is_err());
+        // It is not valid as a key for a session either.
+        let as_session_key = SignedKey {
+            kind: KeyKind::Fallback,
+            key: signed.key,
+            signature: signed.signature,
+        };
+        assert!(owner.verify_key(&as_session_key).is_err());
     }
 }

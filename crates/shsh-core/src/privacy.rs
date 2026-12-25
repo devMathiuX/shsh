@@ -19,10 +19,10 @@ use crate::{
     store::{ContactRecord, Introduction, MessageRecord, OutboxMessage, Records},
 };
 
-/// The server keeps up to 100 orders for each pair of people. The last two places are for
-/// the orders that make the others unnecessary.
-const MAX_DELETIONS: usize = 98;
-const MAX_CLEARS: usize = 99;
+/// The server keeps up to 100 orders in each mailbox, and the answer to a request counts as
+/// one. The last two places are for the orders that make the others unnecessary.
+const MAX_DELETIONS: usize = 97;
+const MAX_CLEARS: usize = 98;
 /// A contact never waits for more confirmations than that. One that sends more orders is
 /// not using this program, and must not make this list grow while they are blocked.
 const MAX_CONFIRMATIONS: usize = 100;
@@ -187,6 +187,7 @@ pub(crate) fn obey(
             contact.confirmations_due.clear();
             contact.receipts_due.clear();
             contact.orders.clear();
+            contact.close_mailboxes();
         }
         Body::SetExpiry { secs, revision } => {
             let other = Shared {

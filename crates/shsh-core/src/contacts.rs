@@ -8,7 +8,7 @@ use crate::{
     privacy::Shared,
     profile::{Incoming, Outgoing, Profile, add_session, send},
     session::{self, StoredSession},
-    store::ContactRecord,
+    store::{ContactRecord, Delivery, Records},
     verification::VerificationCode,
 };
 
@@ -97,6 +97,8 @@ impl ContactRecord {
             confirmations_due: Vec::new(),
             expiry: Shared::default(),
             temporary: Shared::default(),
+            mailboxes: Vec::new(),
+            address: None,
         }
     }
 }
@@ -269,12 +271,15 @@ impl Profile {
         let me = (&self.username, &self.keys);
         self.store.transaction(|records| {
             let (id, mut contact) = records.contact(contact)?;
+            let mailbox = contact.own_mailbox()?;
             let body = match (contact.introduction, to) {
-                (Introduction::RequestSent, Introduction::RequestSent) => Body::ContactRequest,
+                (Introduction::RequestSent, Introduction::RequestSent) => {
+                    Body::ContactRequest { mailbox }
+                }
                 (
                     Introduction::RequestReceived | Introduction::Rejected,
                     Introduction::Accepted,
-                ) => Body::ContactAccept,
+                ) => Body::ContactAccept { mailbox },
                 _ => return Err(Error::NotAllowed),
             };
             contact.introduction = to;
@@ -327,8 +332,10 @@ impl Profile {
 
     /// Call it only when a person says that both devices show `code`.
     ///
-    /// If the identity had changed, the new one gets pinned and the old sessions are
-    /// deleted. The code makes sure it is still the identity that was compared.
+    /// If the identity had changed, the new one gets pinned, and everything that belonged
+    /// to the old one is dropped: sessions, mailboxes and what was not sent. The contact
+    /// then needs a new request, because nobody knows yet where to write to them. The code
+    /// makes sure it is still the identity that was compared.
     pub fn confirm_code(&mut self, contact: &Username, code: &VerificationCode) -> Result<()> {
         if self.verification_code(contact)? != *code {
             return Err(Error::IdentityChanged);
@@ -346,6 +353,12 @@ impl Profile {
                 contact.confirmations_due.clear();
                 contact.receipts_due.clear();
                 records.delete_sessions(id)?;
+                contact.close_mailboxes();
+                contact.address = None;
+                if contact.introduction != Introduction::Rejected {
+                    contact.introduction = Introduction::RequestSent;
+                }
+                fail_pending(records, id, &contact.username)?;
             }
             contact.verified = true;
             contact.discarded = 0;
@@ -361,6 +374,12 @@ impl Profile {
         })
     }
 
+    /// Whether a request to the contact could not even be written, for lack of a session.
+    pub fn needs_request(&mut self, contact: &Username) -> Result<bool> {
+        let needs_session = self.needs_session(contact)?;
+        Ok(needs_session && self.contact(contact)?.status == Status::RequestSent)
+    }
+
     fn change_contact(
         &mut self,
         contact: &Username,
@@ -372,4 +391,21 @@ impl Profile {
             records.save_contact(id, &contact)
         })
     }
+}
+
+/// Gives up on what was not sent to a contact.
+fn fail_pending(records: &Records<'_>, contact_id: i64, contact: &Username) -> Result<()> {
+    for (delivery_id, pending) in records.outbox()? {
+        if pending.recipient != *contact {
+            continue;
+        }
+        records.take_outbox(&delivery_id)?;
+        if let Some(message) = pending.message
+            && let Some(mut record) = records.message(contact_id, &message.id)?
+        {
+            record.delivery = Some(Delivery::Failed);
+            records.save_message(contact_id, &message.id, &record)?;
+        }
+    }
+    Ok(())
 }

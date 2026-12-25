@@ -243,7 +243,7 @@ fn someone_who_cannot_be_asked_only_loses_the_local_copy() {
 #[test]
 fn deletions_leave_room_for_clearing() {
     let (mut ana, beto) = ana_and_beto();
-    for _ in 0..98 {
+    for _ in 0..97 {
         ana.profile()
             .delete_message(&beto.name, &[1; 16], NOW)
             .unwrap();
@@ -254,7 +254,7 @@ fn deletions_leave_room_for_clearing() {
     assert_eq!(clear(), Deleted::Requested);
     assert_eq!(clear(), Deleted::OnlyHere);
     ana.profile().start_leaving(NOW).unwrap();
-    assert_eq!(ana.profile().pending().unwrap().len(), 100);
+    assert_eq!(ana.profile().pending().unwrap().len(), 99);
 }
 
 #[test]

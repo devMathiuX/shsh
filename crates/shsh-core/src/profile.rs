@@ -7,7 +7,7 @@ use std::{collections::HashMap, path::Path};
 
 use secrecy::SecretString;
 use shsh_proto::{
-    IdentityKeys, KeyKind, Signature, SignedIdentity, SignedKey,
+    IdentityKeys, KeyKind, Signature, SignedIdentity, SignedKey, SignedSealingKey,
     content::{Body, Envelope, MAX_IDS, MAX_TEXT_LEN, MessageId, Text},
     names::{ServerName, Username},
 };
@@ -18,6 +18,7 @@ use crate::{
     contacts::Status,
     identity::{self, Purpose, identity_keys},
     privacy::Temporary,
+    seal,
     session::{self, StoredSession, Window},
     store::{
         AccountRecord, AccountStatus, ContactRecord, MessageRecord, OutboxMessage, OutboxRecord,
@@ -30,7 +31,7 @@ pub use crate::store::Delivery;
 
 /// The server deletes what nobody collected after this time.
 const EXPIRES_AFTER_MS: u64 = 7 * 24 * 60 * 60 * 1000;
-/// How long a fallback key is handed out.
+/// How long a fallback key and a sealing key are handed out.
 const FALLBACK_KEY_LIFE_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 const MAX_SESSIONS: usize = 4;
 
@@ -53,14 +54,17 @@ pub struct Outgoing {
     pub recipient: Username,
     /// Whether the server keeps it until it is collected.
     pub persistent: bool,
+    /// Whether it goes to the requests of the recipient and not to their mailbox.
+    pub request: bool,
     pub olm_type: u8,
     pub ciphertext: Vec<u8>,
 }
 
-/// An encrypted message as the server delivered it.
+/// An encrypted message that was delivered, without its seal.
 #[derive(Clone, Debug)]
 pub struct Incoming {
     pub delivery_id: [u8; 16],
+    /// The owner of the mailbox it was written for, or who a request says to be from.
     pub sender: Username,
     pub olm_type: u8,
     pub ciphertext: Vec<u8>,
@@ -101,6 +105,7 @@ impl Profile {
             username,
             account: Account::new(),
             unconfirmed_fallback: None,
+            sealing_keys: Vec::new(),
             status: AccountStatus::default(),
         };
         let store = Store::create(path, password, &account)?;
@@ -203,7 +208,8 @@ impl Profile {
     ///
     /// It returns the same key until [`Self::confirm_fallback_key`]. Otherwise, failed
     /// attempts could discard the private key of the one the server still hands out.
-    /// Only the previous key keeps working, so process every pending message first.
+    /// Only the previous key keeps working, so process every pending message first. The
+    /// sealing key changes with it.
     pub fn rotate_fallback_key(&mut self) -> Result<SignedKey> {
         self.store.transaction(|records| {
             let mut record = records.account()?;
@@ -220,9 +226,19 @@ impl Profile {
             let key = sign_key(&record, KeyKind::Fallback, key)?;
             record.account.mark_keys_as_published();
             record.unconfirmed_fallback = Some(key.clone());
+            record.sealing_keys.insert(0, seal::generate().0);
+            record.sealing_keys.truncate(2);
             records.save_account(&record)?;
             Ok(key)
         })
+    }
+
+    /// The sealing key to publish with the last fallback key.
+    pub fn sealing_key(&mut self) -> Result<SignedSealingKey> {
+        let record = self.store.transaction(|records| records.account())?;
+        let key = record.sealing_keys.first().ok_or(Error::Encryption)?;
+        let key = seal::public_key(key)?;
+        identity::sign_sealing_key(&record.account, &record.server, &record.username, key)
     }
 
     /// Call it when the server confirms that it stored the fallback key.
@@ -281,6 +297,7 @@ impl Profile {
                     delivery_id,
                     recipient: record.recipient,
                     persistent: record.persistent,
+                    request: record.request,
                     olm_type: record.olm_type,
                     ciphertext: record.ciphertext,
                 })
@@ -325,12 +342,15 @@ impl Profile {
     }
 
     /// Writes the receipts and confirmations that are due, up to one message of each kind
-    /// for each contact.
+    /// for each contact. They go last: while other messages wait, more of them join.
     pub fn write_receipts(&mut self, now_ms: u64) -> Result<()> {
         let me = (&self.username, &self.keys);
         self.store.transaction(|records| {
+            let outbox = records.outbox()?;
             for (id, mut contact) in records.contacts()? {
-                if contact.status() != Status::Accepted {
+                let is_waiting =
+                    |(_, pending): &(_, OutboxRecord)| pending.recipient == contact.username;
+                if contact.status() != Status::Accepted || outbox.iter().any(is_waiting) {
                     continue;
                 }
                 for is_receipt in [true, false] {
@@ -451,6 +471,7 @@ pub(crate) fn send(
         delivery_id: random()?,
         recipient: contact.username.clone(),
         persistent: envelope.body.is_persistent(),
+        request: matches!(envelope.body, Body::ContactRequest { .. }),
         olm_type: u8::try_from(olm_type).map_err(|_| Error::Encryption)?,
         ciphertext,
     };
@@ -497,6 +518,7 @@ pub(crate) fn send(
             olm_type: outgoing.olm_type,
             ciphertext: outgoing.ciphertext.clone(),
             persistent: outgoing.persistent,
+            request: outgoing.request,
             message,
         },
     )?;

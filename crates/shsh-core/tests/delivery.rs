@@ -193,7 +193,10 @@ fn receipts_still_fit_when_no_more_texts_do() {
     beto.receive(&ana, &hello);
     // Ana never answers, so Beto cannot write any more.
     for _ in 0..1000 {
-        beto.send(&ana, "b");
+        let sent = beto.send(&ana, "b");
+        beto.profile()
+            .mark_accepted(&sent.delivery_id, NOW)
+            .unwrap();
     }
     let result = beto.profile().send_text(&ana.name, "b".into(), NOW);
     assert!(matches!(result, Err(Error::SendWindowFull)));

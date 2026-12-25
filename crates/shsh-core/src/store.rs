@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use shsh_proto::{
     IdentityKeys, SignedKey,
     content::{MessageId, Text},
+    mailbox::{MailboxAddress, Secret},
     names::{ServerName, Username},
     signing,
 };
@@ -23,12 +24,13 @@ use zeroize::Zeroizing;
 
 use crate::{
     Error, Result,
+    mailbox::OwnMailbox,
     privacy::{Order, Shared},
     session::StoredSession,
     vault::{SealKey, WrappedMasterKey},
 };
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 const SCHEMA: &str = "
 CREATE TABLE vault (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -83,6 +85,9 @@ pub struct AccountRecord {
     pub account: Account,
     /// The current fallback key, while the server has not confirmed that it has it.
     pub unconfirmed_fallback: Option<SignedKey>,
+    /// The keys that requests for this account are sealed with: the current one, which
+    /// goes with the current fallback key, and the one before.
+    pub sealing_keys: Vec<Secret>,
     pub status: AccountStatus,
 }
 
@@ -143,6 +148,11 @@ pub struct ContactRecord {
     pub expiry: Shared<Option<u32>>,
     /// Whether new messages stay only in memory.
     pub temporary: Shared<bool>,
+    /// Where they write to this account: at most one in use, and the ones that the server
+    /// still has to delete.
+    pub mailboxes: Vec<OwnMailbox>,
+    /// Where this account writes to them. Only they can say it.
+    pub address: Option<MailboxAddress>,
 }
 
 /// How far a message of this account went.
@@ -176,6 +186,8 @@ pub struct OutboxRecord {
     pub ciphertext: Vec<u8>,
     /// Whether it is an order, which the server keeps until it is collected.
     pub persistent: bool,
+    /// Whether it goes to the requests of the recipient and not to their mailbox.
+    pub request: bool,
     /// The message it carries, if it is one that is shown.
     pub message: Option<OutboxMessage>,
 }
@@ -300,11 +312,12 @@ impl Records<'_> {
             self.connection
                 .query_row("SELECT sealed FROM account", [], |row| row.get(0))?;
         let bytes = self.master.open(&context("account", &[])?, &sealed)?;
-        let (server, username, pickle, unconfirmed_fallback, status): (
+        let (server, username, pickle, unconfirmed_fallback, sealing_keys, status): (
             ServerName,
             Username,
             AccountPickle,
             Option<SignedKey>,
+            Vec<Secret>,
             AccountStatus,
         ) = serde_json::from_slice(&bytes).map_err(|_| Error::CorruptDatabase)?;
         Ok(AccountRecord {
@@ -312,6 +325,7 @@ impl Records<'_> {
             username,
             account: Account::from_pickle(pickle),
             unconfirmed_fallback,
+            sealing_keys,
             status,
         })
     }
@@ -322,6 +336,7 @@ impl Records<'_> {
             &account.username,
             account.account.pickle(),
             &account.unconfirmed_fallback,
+            &account.sealing_keys,
             &account.status,
         );
         // Olm states need a self-describing format, which `postcard` is not.
