@@ -2,7 +2,7 @@
 
 **A chat for two, in a sealed envelope.**
 
-Shsh is a chat for two people with end-to-end encryption that runs entirely in the terminal. The server carries the messages, but it cannot read them. It connects over Tor, so the server does not see your IP address either. Coming soon to Linux, macOS and Windows.
+Shsh is a chat for two people with end-to-end encryption that runs entirely in the terminal. The server carries the messages, but it cannot read them. It connects over Tor, so the server does not see your IP address either. For Linux, macOS and Windows.
 
 [Website](https://devmathiux.github.io/shsh/en/) · [Install](#install) · [First message](#send-your-first-message) · [Commands](#commands) · [Limits](#security-limits) · [Leer en español](README.md)
 
@@ -26,9 +26,51 @@ Shsh is a chat for two people with end-to-end encryption that runs entirely in t
 
 ## Install
 
-**Coming soon**, ready to download on Linux, macOS and Windows.
+The programs are on the [releases](https://github.com/devMathiuX/shsh/releases/latest) page. Open the terminal and copy the commands for your system.
 
-Meanwhile, you can [build it from source](#build-from-source).
+### Linux
+
+For x86-64 computers with a distribution from 2022 or later.
+
+```sh
+curl -LO https://github.com/devMathiuX/shsh/releases/latest/download/shsh-linux-x86_64.tar.gz
+curl -LO https://github.com/devMathiuX/shsh/releases/latest/download/SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS &&
+  tar -xzf shsh-linux-x86_64.tar.gz &&
+  ./shsh
+```
+
+### macOS
+
+For computers with an Apple chip. If yours has an Intel processor, change `aarch64` to `x86_64`.
+
+```sh
+curl -LO https://github.com/devMathiuX/shsh/releases/latest/download/shsh-macos-aarch64.tar.gz
+curl -LO https://github.com/devMathiuX/shsh/releases/latest/download/SHA256SUMS
+shasum -a 256 --check --ignore-missing SHA256SUMS &&
+  tar -xzf shsh-macos-aarch64.tar.gz &&
+  ./shsh
+```
+
+### Windows
+
+In PowerShell:
+
+```powershell
+Invoke-WebRequest https://github.com/devMathiuX/shsh/releases/latest/download/shsh-windows-x86_64.zip -OutFile shsh-windows-x86_64.zip
+Invoke-WebRequest https://github.com/devMathiuX/shsh/releases/latest/download/SHA256SUMS -OutFile SHA256SUMS
+$sum = (Select-String ' shsh-windows' SHA256SUMS).Line.Split(' ')[0]
+if ((Get-FileHash shsh-windows-x86_64.zip).Hash -eq $sum) {
+  Expand-Archive shsh-windows-x86_64.zip -DestinationPath .
+  .\shsh.exe
+} else { 'The checksum does not match. Do not open the program and download it again.' }
+```
+
+### The SHA-256 checksum
+
+The commands compare the download with the published checksum and open the program only if they match. **If a checksum error appears, do not open the program** and download it again.
+
+The checksum detects a damaged download. It does not prove who made the program, because it is on the same page. The programs are not signed: if you download them with the browser, macOS and Windows may show a warning.
 
 ## Send your first message
 

@@ -2,7 +2,7 @@
 
 **Una charla de a dos, en sobre cerrado.**
 
-Shsh es un chat para dos personas con cifrado de extremo a extremo, que funciona por completo en la terminal. El servidor lleva los mensajes, pero no puede leerlos. Se conecta por Tor, así que tampoco ve tu dirección IP. Próximamente para Linux, macOS y Windows.
+Shsh es un chat para dos personas con cifrado de extremo a extremo, que funciona por completo en la terminal. El servidor lleva los mensajes, pero no puede leerlos. Se conecta por Tor, así que tampoco ve tu dirección IP. Para Linux, macOS y Windows.
 
 [Página web](https://devmathiux.github.io/shsh/) · [Instalar](#instalar) · [Primer mensaje](#enviar-el-primer-mensaje) · [Comandos](#comandos) · [Límites](#límites-de-seguridad) · [Read this in English](README.en.md)
 
@@ -26,9 +26,51 @@ Shsh es un chat para dos personas con cifrado de extremo a extremo, que funciona
 
 ## Instalar
 
-**Próximamente**, lista para descargar en Linux, macOS y Windows.
+Los programas están en la página de [versiones](https://github.com/devMathiuX/shsh/releases/latest). Abrí la terminal y copiá los comandos de tu sistema.
 
-Mientras tanto, se puede [compilar desde el código](#compilar-desde-el-código).
+### Linux
+
+Para equipos x86-64 con una distribución de 2022 o posterior.
+
+```sh
+curl -LO https://github.com/devMathiuX/shsh/releases/latest/download/shsh-linux-x86_64.tar.gz
+curl -LO https://github.com/devMathiuX/shsh/releases/latest/download/SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS &&
+  tar -xzf shsh-linux-x86_64.tar.gz &&
+  ./shsh
+```
+
+### macOS
+
+Para equipos con chip de Apple. Si el tuyo tiene un procesador Intel, cambiá `aarch64` por `x86_64`.
+
+```sh
+curl -LO https://github.com/devMathiuX/shsh/releases/latest/download/shsh-macos-aarch64.tar.gz
+curl -LO https://github.com/devMathiuX/shsh/releases/latest/download/SHA256SUMS
+shasum -a 256 --check --ignore-missing SHA256SUMS &&
+  tar -xzf shsh-macos-aarch64.tar.gz &&
+  ./shsh
+```
+
+### Windows
+
+En PowerShell:
+
+```powershell
+Invoke-WebRequest https://github.com/devMathiuX/shsh/releases/latest/download/shsh-windows-x86_64.zip -OutFile shsh-windows-x86_64.zip
+Invoke-WebRequest https://github.com/devMathiuX/shsh/releases/latest/download/SHA256SUMS -OutFile SHA256SUMS
+$sum = (Select-String ' shsh-windows' SHA256SUMS).Line.Split(' ')[0]
+if ((Get-FileHash shsh-windows-x86_64.zip).Hash -eq $sum) {
+  Expand-Archive shsh-windows-x86_64.zip -DestinationPath .
+  .\shsh.exe
+} else { 'La suma no coincide. No abras el programa y descargalo de nuevo.' }
+```
+
+### La suma SHA-256
+
+Los comandos comparan la descarga con la suma publicada y abren el programa solo si coinciden. **Si aparece un error de la suma, no abras el programa** y volvé a descargarlo.
+
+La suma detecta una descarga dañada. No prueba quién hizo el programa, porque está en la misma página. Los programas no están firmados: si los bajás con el navegador, macOS y Windows pueden mostrar una advertencia.
 
 ## Enviar el primer mensaje
 
