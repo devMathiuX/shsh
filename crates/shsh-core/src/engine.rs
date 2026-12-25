@@ -10,8 +10,8 @@ use shsh_proto::{
     content::{Body, MessageId, Text},
     names::Username,
     transport::{
-        ClientFrame, ClientMessage, ErrorCode, LOW_KEYS, MAX_PUBLISHED_KEYS, PROTOCOL_VERSION,
-        ServerFrame, ServerMessage,
+        ClientFrame, ClientMessage, ErrorCode, LOW_KEYS, MAX_ACKS, MAX_PUBLISHED_KEYS,
+        PROTOCOL_VERSION, ServerFrame, ServerMessage,
     },
 };
 
@@ -635,6 +635,23 @@ impl Engine {
         key: &SignedKey,
         now_ms: u64,
     ) -> Result<()> {
+        match self.use_claimed(username, purpose, identity, key, now_ms) {
+            // Its owner signed something that is not a key. If this was a local failure,
+            // a contact could end the connection every time.
+            Err(Error::InvalidKey) => self.notify(Notice::InvalidIdentity(username.clone())),
+            result => result?,
+        }
+        Ok(())
+    }
+
+    fn use_claimed(
+        &mut self,
+        username: &Username,
+        purpose: Claim,
+        identity: &SignedIdentity,
+        key: &SignedKey,
+        now_ms: u64,
+    ) -> Result<()> {
         let checked = self
             .check(username, identity)
             .and_then(|identity| Some((identity.verify_key(key).ok()?, identity)));
@@ -672,7 +689,17 @@ impl Engine {
         Ok(())
     }
 
-    fn handle_delivery(&mut self, queue_id: u64, incoming: Incoming, now_ms: u64) -> Result<()> {
+    fn handle_delivery(
+        &mut self,
+        queue_id: u64,
+        incoming: Incoming,
+        now_ms: u64,
+    ) -> std::result::Result<(), Fault> {
+        // Only a server that breaks its own limit gets here, to use up the memory.
+        let waiting = self.connection.iter().flat_map(|c| c.lookups.values());
+        if waiting.map(Vec::len).sum::<usize>() >= MAX_ACKS {
+            return Err(Fault::Protocol);
+        }
         let sender = incoming.sender.clone();
         if let Some(connection) = &mut self.connection {
             connection.last_delivery_ms = now_ms;
@@ -700,7 +727,7 @@ impl Engine {
             }
             received => {
                 self.recover(&incoming, status, &received, now_ms)?;
-                self.finish_delivery(queue_id, &sender, status, received)
+                Ok(self.finish_delivery(queue_id, &sender, status, received)?)
             }
         }
     }

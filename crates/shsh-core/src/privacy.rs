@@ -23,6 +23,9 @@ use crate::{
 /// the orders that make the others unnecessary.
 const MAX_DELETIONS: usize = 98;
 const MAX_CLEARS: usize = 99;
+/// A contact never waits for more confirmations than that. One that sends more orders is
+/// not using this program, and must not make this list grow while they are blocked.
+const MAX_CONFIRMATIONS: usize = 100;
 
 /// A setting that both people share. The highest revision wins.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,13 +173,13 @@ pub(crate) fn obey(
         Body::DeleteMessage { message_id } => {
             // If it did not arrive yet, it will be discarded when it does.
             records.mark_message_seen(contact_id, message_id)?;
-            contact.confirmations_due.push(order_id);
+            contact.owe_confirmation(order_id);
         }
         Body::ClearChat {
             up_to_sender_seq, ..
         } => {
             contact.cleared_up_to = contact.cleared_up_to.max(*up_to_sender_seq);
-            contact.confirmations_due.push(order_id);
+            contact.owe_confirmation(order_id);
         }
         Body::AccountDeleted { .. } => {
             contact.gone = true;
@@ -245,6 +248,12 @@ fn scope_of(body: &Body) -> Option<Scope> {
 }
 
 impl ContactRecord {
+    fn owe_confirmation(&mut self, order: MessageId) {
+        if self.confirmations_due.len() < MAX_CONFIRMATIONS {
+            self.confirmations_due.push(order);
+        }
+    }
+
     /// Orders also reach a contact that is blocked, because they concern older messages.
     fn can_get_orders(&self) -> bool {
         self.introduction == Introduction::Accepted && self.changed_keys.is_none() && !self.gone
@@ -493,6 +502,21 @@ fn sooner(a: Option<u64>, b: Option<u64>) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{contacts::Introduction, identity::VerifiedIdentity};
+
+    #[test]
+    fn a_contact_that_sends_too_many_orders_does_not_make_the_profile_grow() {
+        let server = "chat.example.org".parse().unwrap();
+        let name = "beto".parse().unwrap();
+        let account = vodozemac::olm::Account::new();
+        let signed = crate::identity::sign_identity(&account, &server, &name).unwrap();
+        let identity = VerifiedIdentity::check(&signed, &server).unwrap();
+        let mut contact = ContactRecord::new(&identity, Introduction::Accepted);
+        for order in 0..=u8::MAX {
+            contact.owe_confirmation([order; 16]);
+        }
+        assert_eq!(contact.confirmations_due.len(), MAX_CONFIRMATIONS);
+    }
 
     #[test]
     fn both_devices_agree_on_a_setting_that_changed_at_once() {
