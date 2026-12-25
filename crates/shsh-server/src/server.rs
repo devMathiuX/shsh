@@ -32,6 +32,8 @@ const CLEANING_PERIOD: Duration = Duration::from_secs(60);
 pub enum StartError {
     #[error(transparent)]
     Database(#[from] DatabaseError),
+    #[error("the database file could not be created: {0}")]
+    DatabaseFile(io::Error),
     #[error("the secret file could not be used: {0}")]
     SecretFile(io::Error),
     #[error("the secret file must have exactly 32 bytes")]
@@ -56,6 +58,7 @@ pub(crate) struct Shared {
 impl Server {
     pub fn new(config: Config, clock: Clock) -> Result<Self, StartError> {
         let (secret, is_new) = load_or_create_secret(&config.secret_file)?;
+        create_private(&config.database).map_err(StartError::DatabaseFile)?;
         let database = Database::open(&config.database, secret)?;
         if is_new && database.has_deleted_usernames()? {
             // Going on would let anyone take the deleted names.
@@ -170,7 +173,22 @@ fn load_or_create_secret(path: &Path) -> Result<([u8; 32], bool), StartError> {
     }
 }
 
+/// SQLite gives its other files the permissions of this one.
+fn create_private(path: &Path) -> io::Result<()> {
+    match private_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
+        _ => Ok(()),
+    }
+}
+
 fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = private_file(path)?;
+    io::Write::write_all(&mut file, bytes)?;
+    file.sync_all()
+}
+
+/// Creates a file that only its owner can read.
+fn private_file(path: &Path) -> io::Result<fs::File> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -178,7 +196,5 @@ fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut file = options.open(path)?;
-    io::Write::write_all(&mut file, bytes)?;
-    file.sync_all()
+    options.open(path)
 }

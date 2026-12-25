@@ -395,3 +395,17 @@ async fn queues_have_a_maximum_size() {
         assert_eq!(answer, *expected, "message {id}");
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn only_the_owner_can_read_the_files_of_the_server() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let server = TestServer::start().await;
+    let _ana = Client::new(&server, "ana").await;
+    for file in std::fs::read_dir(server.folder.path()).unwrap() {
+        let file = file.unwrap();
+        let mode = file.metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "{:?}", file.file_name());
+    }
+}
