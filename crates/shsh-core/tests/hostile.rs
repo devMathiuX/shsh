@@ -7,12 +7,19 @@ use shsh_core::{
     contacts::Introduction,
     engine::{Engine, Event, Fault, Notice},
     identity::VerifiedIdentity,
+    profile::Incoming,
+    receiving::Received,
 };
 use shsh_proto::{
-    IdentityKeys, KeyKind, Signature, SignedIdentity, SignedKey, signing,
+    IdentityKeys, KeyKind, Signature, SignedIdentity, SignedKey,
+    content::{Body, Envelope},
+    signing,
     transport::{ClientFrame, ClientMessage, MAX_ACKS, ServerFrame, ServerMessage},
 };
-use vodozemac::olm::Account;
+use vodozemac::{
+    Curve25519PublicKey,
+    olm::{Account, SessionConfig},
+};
 
 /// Somebody who can sign anything, because they do not use this program.
 struct Mallory(Account);
@@ -42,9 +49,7 @@ impl Mallory {
         }
     }
 
-    /// Well signed, but it cannot be used to agree on a secret.
-    fn useless_key(&self) -> SignedKey {
-        let key = [0; 32];
+    fn signed_key(&self, key: [u8; 32]) -> SignedKey {
         let server = server();
         let fields: [&[u8]; 3] = [server.as_str().as_bytes(), b"mallory", &key];
         SignedKey {
@@ -108,7 +113,8 @@ fn a_contact_with_a_useless_key_does_not_end_the_connection() {
         .unwrap();
     let answer = ServerMessage::ClaimedKey {
         identity: mallory.identity(),
-        key: mallory.useless_key(),
+        // Well signed, but it cannot be used to agree on a secret.
+        key: mallory.signed_key([0; 32]),
     };
     answer_with(&mut engine, claim.request_id, answer).unwrap();
 
@@ -143,4 +149,62 @@ fn deliveries_that_wait_for_an_identity_do_not_use_up_the_memory() {
         deliver(number).unwrap();
     }
     assert!(matches!(deliver(MAX_ACKS), Err(Fault::Protocol)));
+}
+
+#[test]
+fn a_contact_cannot_reuse_the_id_of_a_message_they_received() {
+    let mut ana = Person::new("ana");
+    let mut mallory = Mallory(Account::new());
+    let identity = VerifiedIdentity::check(&mallory.identity(), &server()).unwrap();
+    let name = identity.username().clone();
+    let profile = ana.profile();
+    profile
+        .pin_contact(&identity, Introduction::Accepted)
+        .unwrap();
+    let key = mallory.0.generate_one_time_keys(1).created[0].to_bytes();
+    let key = identity.verify_key(&mallory.signed_key(key)).unwrap();
+    profile.start_session(&name, &key).unwrap();
+    profile.send_text(&name, "mío".into(), NOW).unwrap();
+    let id = profile.messages(&name).unwrap()[0].id;
+
+    let victim = profile.signed_identity().unwrap().keys;
+    let key = profile.generate_one_time_keys(1).unwrap()[0].key;
+    let mut session = mallory
+        .0
+        .create_outbound_session(
+            SessionConfig::version_1(),
+            Curve25519PublicKey::from_bytes(victim.curve25519),
+            Curve25519PublicKey::from_bytes(key),
+        )
+        .unwrap();
+    for (delivery, temporary) in [(1, false), (2, true)] {
+        let envelope = Envelope {
+            sender: name.clone(),
+            recipient: ana.name.clone(),
+            sender_ed25519: identity.keys().ed25519,
+            recipient_ed25519: victim.ed25519,
+            message_id: id,
+            seq: 1,
+            sent_at_ms: NOW,
+            body: Body::Text {
+                text: "ajeno".into(),
+                expires_after_secs: None,
+                temporary,
+            },
+        };
+        let message = session.encrypt(envelope.encode().unwrap()).unwrap();
+        let (olm_type, ciphertext) = message.to_parts();
+        let incoming = Incoming {
+            delivery_id: [delivery; 16],
+            sender: name.clone(),
+            olm_type: u8::try_from(olm_type).unwrap(),
+            ciphertext,
+        };
+        // It is not a local failure, so it is acknowledged and the connection goes on.
+        let received = ana.profile().receive(&incoming, NOW).unwrap();
+        assert_eq!(received, Received::Duplicate);
+    }
+    let messages = ana.profile().messages(&name).unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].text.as_str(), "mío");
 }
