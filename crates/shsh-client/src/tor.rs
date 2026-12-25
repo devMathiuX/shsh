@@ -10,7 +10,10 @@ use arti_client::{
     config::TorClientConfigBuilder,
 };
 use shsh_proto::names::ServerName;
-use tokio::sync::Notify;
+use tokio::{
+    runtime::{self, Runtime},
+    sync::Notify,
+};
 use tor_rtcompat::PreferredRuntime;
 use tracing::{Event, Level, Metadata, Subscriber, span};
 
@@ -22,7 +25,22 @@ type Client = TorClient<PreferredRuntime>;
 #[derive(Clone)]
 pub struct Tor {
     folder: PathBuf,
-    client: Arc<OnceLock<Arc<Client>>>,
+    running: Arc<OnceLock<Running>>,
+}
+
+struct Running {
+    client: Arc<Client>,
+    runtime: Option<Runtime>,
+}
+
+impl Drop for Running {
+    /// The client leaves tasks behind that go on by themselves and keep its files open.
+    /// They have their own runtime, so that all of them end here.
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
 }
 
 /// Why Tor cannot be used at all.
@@ -47,7 +65,7 @@ impl Tor {
     pub fn new(folder: PathBuf) -> Self {
         Self {
             folder,
-            client: Arc::default(),
+            running: Arc::default(),
         }
     }
 
@@ -69,8 +87,8 @@ impl Tor {
     }
 
     fn client(&self) -> Result<&Arc<Client>, Failure> {
-        if let Some(client) = self.client.get() {
-            return Ok(client);
+        if let Some(running) = self.running.get() {
+            return Ok(&running.client);
         }
         let config = TorClientConfigBuilder::from_directories(
             self.folder.join("state"),
@@ -78,11 +96,29 @@ impl Tor {
         )
         .build()
         .map_err(|_| Failure::Unavailable)?;
+        let runtime = runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .map_err(|_| Failure::Unavailable)?;
+        // The client uses the runtime where it is created.
+        let entered = runtime.enter();
         let client = TorClient::builder()
             .config(config)
             .bootstrap_behavior(BootstrapBehavior::Manual)
-            .create_unbootstrapped()?;
-        Ok(self.client.get_or_init(|| client))
+            .create_unbootstrapped();
+        drop(entered);
+        let running = Running {
+            client: match client {
+                Ok(client) => client,
+                Err(error) => {
+                    runtime.shutdown_background();
+                    return Err(error.into());
+                }
+            },
+            runtime: Some(runtime),
+        };
+        Ok(&self.running.get_or_init(|| running).client)
     }
 }
 
@@ -177,5 +213,21 @@ mod tests {
         drop(tor);
         files.delete_everything().unwrap();
         assert!(!files.tor().exists());
+        // Linux deletes open files, so there it has to be looked for.
+        #[cfg(target_os = "linux")]
+        {
+            let is_open = || {
+                let open = std::fs::read_dir("/proc/self/fd").unwrap();
+                open.filter_map(|file| std::fs::read_link(file.ok()?.path()).ok())
+                    .any(|path| path.starts_with(files.tor()))
+            };
+            for _ in 0..60 {
+                if !is_open() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            panic!("Tor still has its files open");
+        }
     }
 }
