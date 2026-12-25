@@ -495,11 +495,14 @@ fn draw_chat(frame: &mut Frame, area: Rect, texts: &Texts, theme: Theme, chat: &
             warning
         }
     };
-    if let Some(secs) = contact.expires_after_secs {
+    let can_continue = contact.status != Status::Gone;
+    if let Some(secs) = contact.expires_after_secs
+        && can_continue
+    {
         let text = texts.with("chat-expiry", "time", &show_expiry(secs));
         status.extend(lines(&text, area.width, theme.accent()));
     }
-    if contact.temporary {
+    if contact.temporary && can_continue {
         status.extend(lines(
             &texts.get("chat-temporary"),
             area.width,

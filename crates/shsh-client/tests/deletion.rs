@@ -202,6 +202,8 @@ async fn an_account_is_deleted_everywhere() {
     for connected in [true, false] {
         let server = TestServer::start().await;
         let (mut ana, mut beto) = chat(&server, connected).await;
+        ana.write("/temporal");
+        ana.wait_a_moment().await;
         ana.write("/eliminar-cuenta");
         ana.write(PASSWORD);
         print!("{}", ana.screen());
@@ -225,6 +227,7 @@ async fn an_account_is_deleted_everywhere() {
 
         come_back(&mut beto, connected).await;
         assert!(shows(&mut beto, "ana eliminó su cuenta"));
+        assert!(!shows(&mut beto, "Temporal:"));
         assert!(!shows(&mut beto, "palabra_a") && !shows(&mut beto, "palabra_b"));
         assert_eq!(count("SELECT count(*) FROM queue"), 0);
 
