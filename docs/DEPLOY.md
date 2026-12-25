@@ -40,6 +40,46 @@ flowchart LR
 
 Para probarlo en tu equipo, usá `SHSH_SERVER_NAME=localhost`. Caddy crea un certificado local que los demás programas no reconocen; es lo esperado. No desactives la verificación para evitarlo.
 
+## Desplegar en Fly.io
+
+> [!WARNING]
+> Todavía no uses esta opción con cuentas reales. Está preparada para la versión 2 del protocolo, que llega por Tor, y no se probó en una máquina de Fly.io. En la 0.1.0 todos los clientes compartirían los límites por IP, porque llegan desde el proxy de Fly.io.
+
+Es una alternativa a Docker Compose y Caddy que entra en el [plan gratuito](https://docs.fly.io/about/free-plan), aunque pide una tarjeta. La configuración está en [`fly.toml`](../fly.toml): una máquina de 256 MB y un disco de 1 GB, unos 2,34 USD de los 5 gratuitos por mes. **Si pasás los 5 USD, Fly.io cobra el mes entero.**
+
+**Quién ve qué:** el proxy de Fly.io abre TLS. No puede leer los mensajes, pero sí ver lo mismo que el servidor, como qué cuentas entran.
+
+1. Instalá [`flyctl`](https://docs.fly.io/flyctl/install) e iniciá sesión con `fly auth login`.
+2. Elegí el nombre de la aplicación y cambialo en las dos líneas de `fly.toml`. Vale lo mismo que para el dominio: **si lo cambiás después, las cuentas dejan de poder entrar**.
+3. Creá la aplicación con ese nombre:
+
+   ```
+   fly apps create NOMBRE
+   ```
+
+4. Creá la clave de los nombres eliminados **antes del primer despliegue**. Guardá una copia en un gestor de contraseñas, porque Fly.io no la vuelve a mostrar:
+
+   ```
+   openssl rand -base64 32
+   fly secrets import --stage
+   ```
+
+   El segundo comando espera una línea `DELETED_USERNAMES_KEY=` seguida de la clave, y después Ctrl+D. Así no queda en el historial de la terminal. Si falta este paso, el servidor crea una clave que se pierde al volver a desplegar.
+
+5. Desplegá una sola máquina. Sin `--ha=false`, Fly.io puede crear dos, y cada una tendría su propia base:
+
+   ```
+   fly deploy --ha=false
+   ```
+
+6. Comprobá que responde `404` sin errores de certificado:
+
+   ```
+   curl -i https://NOMBRE.fly.dev/
+   ```
+
+Las copias diarias del disco están desactivadas, porque conservarían mensajes ya borrados. Si el disco falla, se pierden las cuentas y los mensajes pendientes.
+
 ## Configuración
 
 `shsh-server` se configura con variables de entorno. `compose.yaml` ya define las necesarias.

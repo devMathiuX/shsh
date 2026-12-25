@@ -1,0 +1,50 @@
+# Fly.io configuration. The steps are in docs/DEPLOY.md.
+
+# Change both names. Accounts sign the server name, so it cannot change later.
+app = "shsh-example"
+primary_region = "iad"
+
+[env]
+SHSH_SERVER_NAME = "shsh-example.fly.dev"
+
+[build]
+dockerfile = "Dockerfile"
+
+# The key stays out of the volume, so that it is never next to the database.
+[[files]]
+guest_path = "/secret/deleted-usernames.key"
+secret_name = "DELETED_USERNAMES_KEY"
+
+[[mounts]]
+source = "shsh_data"
+destination = "/data"
+initial_size = "1gb"
+# A snapshot would keep messages that the server already deleted.
+scheduled_snapshots = false
+
+[http_service]
+internal_port = 8080
+force_https = true
+# Connected clients must keep receiving messages, so the machine never sleeps.
+auto_stop_machines = "off"
+auto_start_machines = true
+min_machines_running = 1
+
+# 1000 connections used 158 MB on version 0.1.0.
+[http_service.concurrency]
+type = "connections"
+soft_limit = 800
+hard_limit = 1000
+
+# The server answers 404 outside its only route, so an HTTP check would fail.
+[checks.listening]
+type = "tcp"
+port = 8080
+grace_period = "10s"
+interval = "30s"
+timeout = "5s"
+
+[[vm]]
+cpu_kind = "shared"
+cpus = 1
+memory = "256mb"
