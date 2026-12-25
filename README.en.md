@@ -1,10 +1,12 @@
 # Shsh
 
-One-to-one chat with end-to-end encryption that runs entirely in the terminal. For Linux, macOS and Windows.
+**A chat for two, in a sealed envelope.**
 
-[Leer en español](README.md)
+Shsh is a chat for two people with end-to-end encryption that runs entirely in the terminal. The server carries the messages, but it cannot read them. For Linux, macOS and Windows.
 
-![Two people chat with Shsh, and one deletes a message for both](docs/images/demo.gif)
+[Website](https://devmathiux.github.io/shsh/en/) · [Install](#install) · [First message](#send-your-first-message) · [Commands](#commands) · [Limits](#security-limits) · [Leer en español](README.md)
+
+![Ana and Ben chat with Shsh, and Ana deletes a message for both](docs/images/demo.en.gif)
 
 > [!WARNING]
 > **Before you use it, keep in mind that:**
@@ -14,6 +16,15 @@ One-to-one chat with end-to-end encryption that runs entirely in the terminal. F
 > - Deletion on the other person's device is not guaranteed.
 > - An infected device can read everything.
 > - Without the password there is no way to recover your data.
+
+## What you can do
+
+- **Write to someone who is offline.** The encrypted message waits on the server for up to 7 days.
+- **Delete for both** a message, a chat or everything, or have messages expire by themselves.
+- **Chat without saving anything to disk**, with the temporary mode.
+- **Check who you are talking to**, by comparing a 60-digit code.
+- **Lock the application** with your password. It also locks itself after 5 minutes without use.
+- **Use it in Spanish or English.**
 
 ## What you need
 
@@ -31,9 +42,9 @@ For x86-64 computers with a distribution from 2022 or later.
 ```sh
 curl -LO https://github.com/devMathiuX/shsh/releases/latest/download/shsh-linux-x86_64.tar.gz
 curl -LO https://github.com/devMathiuX/shsh/releases/latest/download/SHA256SUMS
-sha256sum --check --ignore-missing SHA256SUMS
-tar -xzf shsh-linux-x86_64.tar.gz
-./shsh
+sha256sum --check --ignore-missing SHA256SUMS &&
+  tar -xzf shsh-linux-x86_64.tar.gz &&
+  ./shsh
 ```
 
 ### macOS
@@ -43,9 +54,9 @@ For computers with an Apple chip. If yours has an Intel processor, change `aarch
 ```sh
 curl -LO https://github.com/devMathiuX/shsh/releases/latest/download/shsh-macos-aarch64.tar.gz
 curl -LO https://github.com/devMathiuX/shsh/releases/latest/download/SHA256SUMS
-shasum -a 256 --check --ignore-missing SHA256SUMS
-tar -xzf shsh-macos-aarch64.tar.gz
-./shsh
+shasum -a 256 --check --ignore-missing SHA256SUMS &&
+  tar -xzf shsh-macos-aarch64.tar.gz &&
+  ./shsh
 ```
 
 ### Windows
@@ -55,17 +66,16 @@ In PowerShell:
 ```powershell
 Invoke-WebRequest https://github.com/devMathiuX/shsh/releases/latest/download/shsh-windows-x86_64.zip -OutFile shsh-windows-x86_64.zip
 Invoke-WebRequest https://github.com/devMathiuX/shsh/releases/latest/download/SHA256SUMS -OutFile SHA256SUMS
-(Get-FileHash shsh-windows-x86_64.zip).Hash.ToLower()
-Select-String windows SHA256SUMS
-Expand-Archive shsh-windows-x86_64.zip -DestinationPath .
-.\shsh.exe
+$sum = (Select-String ' shsh-windows' SHA256SUMS).Line.Split(' ')[0]
+if ((Get-FileHash shsh-windows-x86_64.zip).Hash -eq $sum) {
+  Expand-Archive shsh-windows-x86_64.zip -DestinationPath .
+  .\shsh.exe
+} else { 'The checksum does not match. Do not open the program and download it again.' }
 ```
-
-The two long codes that appear have to be the same.
 
 ### The SHA-256 checksum
 
-On Linux and macOS it has to say `OK`. **If it says anything else, or if the codes differ on Windows, do not open the program** and download it again.
+The commands compare the download with the published checksum and open the program only if they match. **If a checksum error appears, do not open the program** and download it again.
 
 The checksum detects a damaged download. It does not prove who made the program, because it is on the same page. The programs are not signed: if you download them with the browser, macOS and Windows may show a warning.
 
@@ -79,6 +89,24 @@ The checksum detects a damaged download. It does not prove who made the program,
 6. Both of you type `/verify` and compare the code some other way, such as a call. If it is the same, press `C`. That is how you check that the server did not hand out false keys.
 
 Next to your messages, `✓` means that the server has it and `✓✓` that it reached the other device.
+
+## Common questions
+
+**How do I open it again?** From the same folder, with `./shsh`, or `.\shsh.exe` on Windows. It only asks for the password.
+
+**It does not connect.** Check the name of the server with the person who runs it. Messages you write in the meantime are sent when the connection comes back.
+
+**Where is my data?** Encrypted, in a folder of your user:
+
+| System | Folder |
+|---|---|
+| Linux | `~/.local/share/shsh` |
+| macOS | `~/Library/Application Support/shsh` |
+| Windows | `%LOCALAPPDATA%\shsh\data` |
+
+**How do I update it?** Close it and repeat the installation steps in the same folder. On Windows, delete `shsh.exe` first. Your data is kept elsewhere and is not touched.
+
+**How do I uninstall it?** Use `/delete-account`, which deletes the account and the data, and then delete the program. Your username cannot be used again.
 
 ## Commands
 
