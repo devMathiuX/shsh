@@ -8,6 +8,11 @@ pub const DELETE_ACCOUNT: &str = "shsh/v1/delete-account";
 pub const IDENTITY: &str = "shsh/v1/identity";
 pub const ONE_TIME_KEY: &str = "shsh/v1/one-time-key";
 pub const FALLBACK_KEY: &str = "shsh/v1/fallback-key";
+pub const SEALING_KEY: &str = "shsh/v2/sealing-key";
+pub const CREATE_MAILBOX: &str = "shsh/v2/create-mailbox";
+pub const OPEN_MAILBOX: &str = "shsh/v2/open-mailbox";
+pub const DELETE_MAILBOX: &str = "shsh/v2/delete-mailbox";
+pub const SEAL: &str = "shsh/v2/seal";
 pub const VERIFICATION_CODE: &str = "shsh/v1/verification-code";
 pub const DELETED_USERNAME: &str = "shsh/v1/deleted-username";
 
