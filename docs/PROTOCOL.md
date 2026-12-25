@@ -26,7 +26,7 @@ Los valores marcados como *inicial* son configurables o se pueden ajustar sin ca
 
 ### Reconexión
 
-El cliente espera un tiempo al azar entre 0 y un tope. El tope empieza en 1 segundo, se duplica en cada fallo y llega como máximo a 60 segundos. Vuelve a 1 segundo después de una autenticación correcta. No reconecta solo después de `session_replaced`, `unsupported_version` ni `auth_failed`.
+El cliente espera un tiempo al azar entre 0 y un tope. El tope empieza en 1 segundo, se duplica en cada fallo y llega como máximo a 60 segundos. Vuelve a 1 segundo después de una autenticación correcta. No reconecta solo después de `session_replaced`, `unsupported_version`, `auth_failed` ni `invalid_key`. Si el servidor sugiere una espera, el cliente espera al menos ese tiempo.
 
 ## 2. Datos firmados
 
@@ -113,7 +113,7 @@ Cada pedido del cliente lleva un `request_id` de 32 bits, y la respuesta lo repi
 - `ClaimKey` entrega la identidad y una clave de un solo uso, que se borra en la misma transacción. Dos clientes nunca reciben la misma.
 - Si no quedan, entrega la clave de respaldo, que se puede repetir. Una cuenta que todavía no publicó claves devuelve `unknown_user`.
 - El cliente verifica la firma de identidad y la de la clave antes de crear una sesión.
-- El cliente cambia la clave de respaldo cada 7 días. Antes de cambiarla, procesa toda la cola pendiente, porque `vodozemac` conserva solo la clave actual y la anterior.
+- El cliente cambia la clave de respaldo cada 7 días. Antes de cambiarla, procesa toda la cola pendiente, porque `vodozemac` conserva solo la clave actual y la anterior. Considera que la cola está vacía cuando pasa 30 segundos conectado sin recibir nada.
 
 ### Primera vez y claves fijadas
 
@@ -202,9 +202,12 @@ stateDiagram-v2
     Enviado --> Entregado: Receipt del contacto
     Enviado --> SinConfirmar: pasan 7 días
     SinConfirmar --> Entregado: Receipt tardío
+    Pendiente --> NoEntregado: unknown_user
 ```
 
 «Entregado» depende de una respuesta cifrada del otro cliente, no de la palabra del servidor. No significa «leído». Los `Receipt` no generan otro `Receipt`.
+
+El cliente anota cada `Receipt` pendiente en la misma transacción que guarda el mensaje, así que un cierre no lo pierde. Los envía cuando no queda otro mensaje por enviar, agrupados de a 32 como máximo. Un `Receipt` puede llegar antes que el `Accepted` del servidor; en ese caso el mensaje queda como entregado. También se aceptan los de un contacto bloqueado, porque se refieren a mensajes anteriores.
 
 ### Sesiones
 
@@ -212,7 +215,7 @@ stateDiagram-v2
 - Se conservan hasta 4 sesiones por contacto.
 - Un mensaje inicial cuyo identificador de sesión ya existe se descifra con esa sesión, sin crear otra.
 - Una sesión nueva se guarda solo si su primer contenido es válido y no está duplicado.
-- Tras un mensaje ilegible de un contacto aceptado, el cliente crea una sesión nueva con las claves ya fijadas y envía `SessionReset`, como máximo una vez por hora.
+- Tras un mensaje ilegible de un contacto aceptado, el cliente crea una sesión nueva con las claves ya fijadas y envía `SessionReset`, como máximo una vez por hora. Desde ese momento envía con la sesión nueva y conserva las anteriores para leer lo que esté en camino. Si no consigue la clave, lo intenta de nuevo en la próxima conexión.
 - `vodozemac` rechaza saltos de más de 2000 mensajes y conserva hasta 40 claves salteadas por cadena. Por eso se admiten hasta 1000 mensajes de texto, y 1900 en total, sin recibir nada del contacto.
 
 ## 8. Contactos
@@ -337,5 +340,7 @@ Los errores no incluyen texto libre, claves, usuarios ni contenido. `malformed`,
 - Cambiar un campo existente exige una versión nueva.
 
 ## 13. Bloqueo de la aplicación
+
+La aplicación se bloquea con `/bloquear` o tras 5 minutos sin usar el teclado. `/autobloqueo` cambia ese tiempo, entre 1 y 60 minutos, y no se puede desactivar. El tiempo se mide con dos relojes y vale el que más avanzó, para que suspender el equipo también cuente.
 
 Al bloquear, el cliente cierra la conexión y elimina de la memoria las claves y los mensajes. No recibe ni confirma nada mientras está bloqueado, y el servidor conserva los pendientes hasta su vencimiento. Al desbloquear, vuelve a conectarse y procesa la cola.

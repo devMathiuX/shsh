@@ -10,8 +10,16 @@ use zeroize::Zeroizing;
 
 use crate::{Error, Result, identity::VerifiedKey};
 
+/// How many messages can be sent without receiving any.
+///
 /// `vodozemac` rejects gaps over 2000 messages, so a chain must never get that long.
-const MAX_CONTENT_CHAIN_INDEX: u64 = 1000;
+#[derive(Clone, Copy)]
+pub enum Window {
+    /// What people write.
+    Text = 1000,
+    /// What the application needs to say even if no more texts fit.
+    Control = 1900,
+}
 
 /// A session loaded from the database and what is needed to choose the one to send with.
 ///
@@ -98,13 +106,13 @@ pub fn accept(
         .map(|created| (created.session, Zeroizing::new(created.plaintext)))
 }
 
-pub fn encrypt(session: &mut Session, padded: &[u8]) -> Result<OlmMessage> {
+pub fn encrypt(session: &mut Session, padded: &[u8], window: Window) -> Result<OlmMessage> {
     let message = session.encrypt(padded).map_err(|_| Error::Encryption)?;
     let chain_index = match &message {
         OlmMessage::Normal(message) => message.chain_index(),
         OlmMessage::PreKey(message) => message.message().chain_index(),
     };
-    if chain_index >= MAX_CONTENT_CHAIN_INDEX {
+    if chain_index >= window as u64 {
         return Err(Error::SendWindowFull);
     }
     Ok(message)

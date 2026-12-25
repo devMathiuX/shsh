@@ -15,8 +15,11 @@ async fn two_people_register_add_each_other_and_chat_live() {
 
     ana.write("todo bien?");
     beto.wait_for("ana todo bien?").await;
+    // His application answers that it arrived before anything else goes out.
+    beto.wait_a_moment().await;
     beto.write("todo bien, ¿y vos?");
     ana.wait_for("beto todo bien, ¿y vos?").await;
+    ana.wait_a_moment().await;
     ana.write("de diez 👍");
     beto.wait_for("ana de diez").await;
 
@@ -73,7 +76,9 @@ async fn the_interface_can_be_used_in_both_sizes() {
         ana.write("/ayuda");
         let help = ana.words();
         assert!(help.contains("Ctrl+C: salir"), "{help}");
-        ana.press(KeyCode::PageDown);
+        for _ in 0..3 {
+            ana.press(KeyCode::PageDown);
+        }
         let help = ana.words();
         assert!(help.contains("Cierra la aplicación"), "{help}");
         print!("{}", ana.screen());

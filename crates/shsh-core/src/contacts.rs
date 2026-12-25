@@ -5,7 +5,7 @@ use shsh_proto::{content::Body, names::Username};
 use crate::{
     Error, Result,
     identity::{VerifiedIdentity, VerifiedKey},
-    profile::{Outgoing, Profile, add_session, send},
+    profile::{Incoming, Outgoing, Profile, add_session, send},
     session::{self, StoredSession},
     store::ContactRecord,
     verification::VerificationCode,
@@ -15,6 +15,9 @@ pub use crate::store::Introduction;
 
 /// Requests that can wait for an answer. The ones that come after are discarded.
 pub const MAX_REQUESTS: usize = 100;
+
+/// A contact that keeps sending garbage cannot use up keys any faster than this.
+const RESET_INTERVAL_MS: u64 = 60 * 60 * 1000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Contact {
@@ -71,6 +74,9 @@ impl ContactRecord {
             unread: 0,
             last_sent_seq: 0,
             session_clock: 0,
+            receipts_due: Vec::new(),
+            needs_reset: false,
+            last_reset_ms: None,
         }
     }
 }
@@ -150,6 +156,55 @@ impl Profile {
             let stored = StoredSession::new(session, contact.session_clock);
             add_session(records, id, &stored)?;
             records.save_contact(id, &contact)
+        })
+    }
+
+    /// Notes that a delivery of this contact could not be read, so it is not tried again.
+    pub fn note_unreadable(&mut self, incoming: &Incoming) -> Result<()> {
+        self.store.transaction(|records| {
+            let (id, mut contact) = records.contact(&incoming.sender)?;
+            records.mark_delivery_seen(id, &incoming.delivery_id)?;
+            contact.needs_reset = true;
+            records.save_contact(id, &contact)
+        })
+    }
+
+    /// Whether to replace the session with a contact, because something was unreadable.
+    pub fn should_reset_session(&mut self, contact: &Username, now_ms: u64) -> Result<bool> {
+        self.store.transaction(|records| {
+            let (_, contact) = records.contact(contact)?;
+            let recent = contact
+                .last_reset_ms
+                .is_some_and(|last| now_ms.saturating_sub(last) < RESET_INTERVAL_MS);
+            Ok(contact.needs_reset && !recent && contact.status() == Status::Accepted)
+        })
+    }
+
+    /// Starts a new session, tells the contact and uses it from now on.
+    ///
+    /// The old ones stay, because messages written with them may still arrive.
+    pub fn reset_session(
+        &mut self,
+        contact: &Username,
+        key: &VerifiedKey,
+        now_ms: u64,
+    ) -> Result<Outgoing> {
+        let me = (&self.username, &self.keys);
+        self.store.transaction(|records| {
+            let (id, mut contact) = records.contact(contact)?;
+            contact.check_can_write()?;
+            if contact.keys != key.owner {
+                return Err(Error::IdentityChanged);
+            }
+            contact.session_clock += 1;
+            contact.needs_reset = false;
+            contact.last_reset_ms = Some(now_ms);
+            let session = session::start(&records.account()?.account, key)?;
+            let mut stored = StoredSession::new(session, contact.session_clock);
+            // Otherwise the session that failed would still be the one to send with.
+            stored.mark_received(contact.session_clock);
+            add_session(records, id, &stored)?;
+            send(records, me, (id, &mut contact), Body::SessionReset, now_ms)
         })
     }
 

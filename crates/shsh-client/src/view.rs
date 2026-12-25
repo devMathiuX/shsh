@@ -12,7 +12,7 @@ use shsh_core::contacts::{Contact, Status};
 use unicode_width::UnicodeWidthStr;
 
 use crate::{
-    app::{Answer, App, Chats, Network, OpenChat, Popup, Screen, Setup, Step},
+    app::{Answer, App, Chats, Mark, Network, OpenChat, Popup, Screen, Setup, Step},
     commands::{self, COMMANDS, Definition},
     input::Input,
     texts::{Language, Texts},
@@ -26,6 +26,8 @@ const TWO_PANELS: u16 = 60;
 const LIST_WIDTH: u16 = 24;
 const FORM_WIDTH: u16 = 64;
 const PROMPT: &str = "> ";
+/// The columns for how far a message went, with a space after it.
+const MARK_WIDTH: usize = 3;
 
 /// Styles that turn into nothing without color.
 #[derive(Clone, Copy)]
@@ -287,6 +289,7 @@ fn draw_chats(
     let (symbol, status, style) = match chats.network {
         Network::Online => ("●", "status-online", theme.good()),
         Network::Connecting => ("◌", "status-connecting", theme.quiet()),
+        Network::Reconnecting => ("○", "status-reconnecting", theme.warning()),
         Network::Offline => ("○", "status-offline", theme.warning()),
     };
     let status = Line::styled(format!(" {symbol} {} ", texts.get(status)), style);
@@ -503,26 +506,27 @@ fn message_rows(chat: &OpenChat, texts: &Texts, theme: Theme, width: u16) -> Vec
                 theme.quiet(),
             ));
         }
-        let author = if message.from_me {
+        let author = if message.mark.is_some() {
             me.as_str()
         } else {
             chat.contact.username.as_str()
         };
         let number = format!("{:>digits$} ", index + 1);
         let clock = time.map_or_else(|| "--:-- ".into(), |t| t.strftime("%H:%M ").to_string());
-        let author_style = if message.from_me {
+        let author_style = if message.mark.is_some() {
             theme.accent()
         } else {
             theme.good()
         };
 
-        let start = number.width() + clock.width() + author_width + 2;
+        let start = number.width() + clock.width() + MARK_WIDTH + author_width + 2;
         // In narrow terminals the text goes below, to use the whole line.
         let below = usize::from(width) < start + 20;
         let indent = if below { 2 } else { start };
         let mut header = vec![
             Span::styled(number, theme.quiet()),
             Span::styled(clock, theme.quiet()),
+            draw_mark(message.mark, theme),
             Span::styled(author.to_owned(), author_style.add_modifier(Modifier::BOLD)),
         ];
         let mut text = wrap(&message.text, usize::from(width).saturating_sub(indent)).into_iter();
@@ -534,6 +538,19 @@ fn message_rows(chat: &OpenChat, texts: &Texts, theme: Theme, width: u16) -> Vec
         rows.extend(text.map(|line| Line::from(format!("{}{line}", " ".repeat(indent)))));
     }
     rows
+}
+
+/// The help explains these symbols.
+fn draw_mark(mark: Option<Mark>, theme: Theme) -> Span<'static> {
+    let (symbol, style) = match mark {
+        None => ("", Style::new()),
+        Some(Mark::Pending) => ("…", theme.quiet()),
+        Some(Mark::Sent) => ("✓", theme.quiet()),
+        Some(Mark::Delivered) => ("✓✓", theme.good()),
+        Some(Mark::Overdue) => ("?", theme.warning()),
+        Some(Mark::Failed) => ("×", theme.warning()),
+    };
+    Span::styled(format!("{symbol:MARK_WIDTH$}"), style)
 }
 
 /// The sender chooses the time, so it can be impossible.
@@ -622,7 +639,7 @@ fn draw_menu(
 fn usage(command: &Definition, texts: &Texts) -> String {
     let name = command.name(texts.language());
     match command.argument {
-        Some(id @ "argument-user") => format!("{name} <{}>", texts.get(id)),
+        Some(id @ ("argument-user" | "argument-minutes")) => format!("{name} <{}>", texts.get(id)),
         Some(argument) => format!("{name} <{argument}>"),
         None => name.to_owned(),
     }
@@ -631,6 +648,8 @@ fn usage(command: &Definition, texts: &Texts) -> String {
 fn draw_help(frame: &mut Frame, area: Rect, texts: &Texts, theme: Theme, scroll: &mut usize) {
     let width = popup_width(area);
     let mut content = lines(&texts.get("help-keys"), width, Style::new());
+    content.push(Line::default());
+    content.extend(lines(&texts.get("help-marks"), width, Style::new()));
     content.push(Line::default());
     for command in &COMMANDS {
         content.push(Line::styled(usage(command, texts), BOLD));

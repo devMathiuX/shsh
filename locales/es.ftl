@@ -2,6 +2,7 @@
 status-online = conectado
 status-connecting = conectando
 status-offline = sin conexión
+status-reconnecting = reconectando
 
 # Primer inicio
 setup-title = Primer inicio
@@ -54,14 +55,18 @@ verify-keys = C: los comparamos y coinciden · Esc: cerrar
 # Ayuda
 help-title = Ayuda
 help-keys = ↑ ↓: elegir o desplazar · Enter: abrir o enviar · Esc: volver · Ctrl+C: salir
+help-marks = Tus mensajes: … pendiente · ✓ enviado · ✓✓ entregado, aunque no se haya leído · ? sin confirmar tras 7 días · × no entregado
 command-add = Envía una solicitud de contacto
 command-verify = Muestra el código de verificación
+command-lock = Bloquea la aplicación
+command-auto-lock = Cambia cuántos minutos sin uso esperar para bloquear: de 1 a 60
 command-block = Rechaza mensajes de un contacto
 command-unblock = Vuelve a aceptar mensajes de un contacto
 command-language = Cambia el idioma: es o en
 command-help = Muestra la ayuda
 command-quit = Cierra la aplicación
 argument-user = usuario
+argument-minutes = minutos
 
 # Avisos
 notice-not-connected = No hay conexión con el servidor.
@@ -70,6 +75,7 @@ notice-already-added = { $name } ya es tu contacto.
 notice-contact-blocked = Tenés bloqueado a { $name }.
 notice-unknown-user = No existe una cuenta con el nombre { $name }.
 notice-request-sent = Solicitud enviada a { $name }.
+notice-request-not-sent = Se cortó la conexión antes de enviar la solicitud a { $name }. Probá de nuevo.
 notice-request-received = { $name } quiere hablar con vos.
 notice-request-accepted = { $name } aceptó tu solicitud.
 notice-key-changed = ⚠ La clave de { $name } cambió. Abrí su chat antes de seguir.
@@ -82,6 +88,8 @@ notice-verified = Marcaste a { $name } como verificado.
 notice-blocked = Bloqueaste a { $name }.
 notice-unblocked = Desbloqueaste a { $name }.
 notice-language = Idioma: español.
+notice-locked = Shsh está bloqueado. Escribí tu contraseña para volver a tus chats.
+notice-auto-lock = Minutos sin uso para bloquear: { $minutes }.
 
 # Errores
 error-server-name = Ese nombre de servidor no es válido.
@@ -95,16 +103,17 @@ error-damaged = El archivo de datos está dañado o es de otra versión.
 error-local = No se pudieron guardar los datos en este equipo. La conexión se cerró para no perder mensajes.
 error-unreachable = No se pudo conectar con el servidor.
 error-certificate = El certificado del servidor no es de confianza. No se envió nada.
-error-lost = Se cortó la conexión.
+error-lost = Se cortó la conexión. Lo que escribas se envía cuando vuelva.
 error-protocol = El servidor no respeta el protocolo. Se cerró la conexión.
 error-update = El servidor usa otra versión del protocolo. Actualizá Shsh.
 error-access = El servidor no aceptó tu cuenta.
-error-replaced = Tu cuenta se abrió en otro lugar.
+error-replaced = Tu cuenta se abrió en otro lugar. Para volver a conectarte acá, usá /bloquear y entrá de nuevo.
 error-server = El servidor tuvo un problema. Probá más tarde.
 error-unknown-command = No existe ese comando. Escribí / para ver la lista.
 error-need-chat = Primero abrí un chat.
 error-need-username = Escribí el nombre de usuario después del comando.
 error-need-language = Escribí es o en después del comando.
+error-need-minutes = Escribí un número de minutos, de 1 a 60, después del comando.
 error-not-accepted = Todavía no podés escribirle a { $name }.
 error-too-long = El mensaje es demasiado largo.
 error-window-full = Enviaste demasiados mensajes sin respuesta. Esperá a que te contesten.

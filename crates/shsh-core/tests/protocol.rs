@@ -64,7 +64,9 @@ fn pending_messages_keep_their_exact_bytes_after_a_restart() {
     ana.reopen();
     assert_eq!(ana.profile().pending().unwrap(), sent);
 
-    ana.profile().mark_accepted(&sent[0].delivery_id).unwrap();
+    ana.profile()
+        .mark_accepted(&sent[0].delivery_id, NOW)
+        .unwrap();
     assert_eq!(ana.profile().pending().unwrap(), sent[1..]);
 
     for (message, text) in sent.iter().zip(["a1", "a2"]) {

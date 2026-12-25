@@ -2,6 +2,7 @@
 status-online = connected
 status-connecting = connecting
 status-offline = offline
+status-reconnecting = reconnecting
 
 # First start
 setup-title = First start
@@ -54,14 +55,18 @@ verify-keys = C: we compared them and they match · Esc: close
 # Help
 help-title = Help
 help-keys = ↑ ↓: choose or scroll · Enter: open or send · Esc: back · Ctrl+C: quit
+help-marks = Your messages: … pending · ✓ sent · ✓✓ delivered, even if not read · ? not confirmed after 7 days · × not delivered
 command-add = Sends a contact request
 command-verify = Shows the verification code
+command-lock = Locks the application
+command-auto-lock = Changes how many minutes without use to wait before locking: 1 to 60
 command-block = Rejects messages from a contact
 command-unblock = Accepts messages from a contact again
 command-language = Changes the language: es or en
 command-help = Shows the help
 command-quit = Closes the application
 argument-user = user
+argument-minutes = minutes
 
 # Notices
 notice-not-connected = There is no connection to the server.
@@ -70,6 +75,7 @@ notice-already-added = { $name } is already your contact.
 notice-contact-blocked = You have { $name } blocked.
 notice-unknown-user = There is no account named { $name }.
 notice-request-sent = Request sent to { $name }.
+notice-request-not-sent = The connection was lost before sending the request to { $name }. Try again.
 notice-request-received = { $name } wants to talk to you.
 notice-request-accepted = { $name } accepted your request.
 notice-key-changed = ⚠ The key of { $name } changed. Open the chat before going on.
@@ -82,6 +88,8 @@ notice-verified = You marked { $name } as verified.
 notice-blocked = You blocked { $name }.
 notice-unblocked = You unblocked { $name }.
 notice-language = Language: English.
+notice-locked = Shsh is locked. Type your password to go back to your chats.
+notice-auto-lock = Minutes without use before locking: { $minutes }.
 
 # Errors
 error-server-name = That server name is not valid.
@@ -95,16 +103,17 @@ error-damaged = The data file is damaged or from another version.
 error-local = The data could not be saved on this device. The connection was closed so no messages are lost.
 error-unreachable = Could not connect to the server.
 error-certificate = The certificate of the server is not trusted. Nothing was sent.
-error-lost = The connection was lost.
+error-lost = The connection was lost. What you write is sent when it comes back.
 error-protocol = The server does not follow the protocol. The connection was closed.
 error-update = The server uses another version of the protocol. Update Shsh.
 error-access = The server did not accept your account.
-error-replaced = Your account was opened somewhere else.
+error-replaced = Your account was opened somewhere else. To connect here again, use /lock and sign in.
 error-server = The server had a problem. Try again later.
 error-unknown-command = That command does not exist. Type / to see the list.
 error-need-chat = Open a chat first.
 error-need-username = Type the username after the command.
 error-need-language = Type es or en after the command.
+error-need-minutes = Type a number of minutes, from 1 to 60, after the command.
 error-not-accepted = You cannot write to { $name } yet.
 error-too-long = The message is too long.
 error-window-full = You sent too many messages without an answer. Wait for a reply.
