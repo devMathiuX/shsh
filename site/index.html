@@ -31,16 +31,15 @@
       <a href="https://github.com/devMathiuX/shsh">Código</a>
       <a href="en/" hreflang="en" lang="en">English</a>
     </header>
-    <p class="status"><span class="wrap"><strong>En desarrollo.</strong> Esta página describe la primera versión, que todavía no se puede descargar. Tor y los buzones aún no están en el código: hoy el programa se conecta directo, y el servidor ve tu dirección IP y quién le escribe a quién. <a href="https://github.com/devMathiuX/shsh/blob/main/docs/PRIVACY_DESIGN.md">Ver el diseño</a></span></p>
     <div class="wrap opening">
       <div class="window">
         <h1>Una charla de a dos, en sobre cerrado.</h1>
-        <p class="lead">Shsh es un chat cifrado de extremo a extremo que funciona por completo en la terminal. El servidor lleva los mensajes, pero no puede leerlos. Todo viaja por Tor, así que tampoco ve tu dirección IP.</p>
+        <p class="lead">Shsh es un chat cifrado de extremo a extremo que funciona por completo en la terminal. El servidor lleva los mensajes, pero no puede leerlos. La primera versión va a conectarse por Tor, para que tampoco vea tu dirección IP.</p>
         <div class="actions">
           <a class="button" href="#instalar">Probar Shsh</a>
           <a href="https://github.com/devMathiuX/shsh">Código en GitHub</a>
         </div>
-        <p class="note">Para Linux, macOS y Windows. Gratis y de código abierto. Todavía <a href="#limites">sin auditoría externa</a>.</p>
+        <p class="note">Para Linux, macOS y Windows. Gratis y de código abierto. Próximamente.</p>
       </div>
       <div class="demo" data-src="assets/demo.es.json">
         <figure>
@@ -90,8 +89,8 @@
     <section>
       <div class="wrap">
         <div class="intro">
-          <h2>El servidor recibe un sobre sin nombres.</h2>
-          <p>Cada mensaje se cifra en tu equipo y se abre recién en el de la otra persona. Llega a un buzón numerado, que el servidor no sabe de quién es. Escribí algo y mirá qué le llega a cada uno.</p>
+          <h2>El servidor va a recibir un sobre sin nombres.</h2>
+          <p>Cada mensaje se cifra en tu equipo y se abre recién en el de la otra persona. En la primera versión va a llegar a un buzón numerado, sin decirle al servidor de quién es. Escribí algo y mirá qué le llega a cada uno.</p>
         </div>
         <div class="post">
           <div class="sheet">
@@ -99,7 +98,7 @@
             <textarea id="message" rows="3" maxlength="60" autocomplete="off" spellcheck="false">nos vemos a las ocho</textarea>
           </div>
           <div class="envelope tint">
-            <span class="who">Lo que ve el servidor</span>
+            <span class="who">Lo que va a ver el servidor</span>
             <dl>
               <dt>Buzón</dt><dd>7f3a…</dd>
               <dt>Llegó por</dt><dd>Tor, sin tu dirección IP</dd>
@@ -113,15 +112,15 @@
             <output id="received" for="message" aria-live="off">nos vemos a las ocho</output>
           </div>
         </div>
-        <p class="fine">Es una ilustración: el texto se cifra en esta página y no se envía a ningún lado. En Shsh cifra Olm, el protocolo de doble trinquete, con la biblioteca <code>vodozemac</code>. El servidor guarda cada mensaje hasta que se entrega, o 7 días. También ve si es una orden de borrado, y puede intentar <a href="#limites">adivinar por los horarios</a>.</p>
+        <p class="fine">Es una ilustración: el texto se cifra en esta página y no se envía a ningún lado. En Shsh cifra Olm, el protocolo de doble trinquete, con la biblioteca <code>vodozemac</code>. El servidor guarda cada mensaje hasta que se entrega, o 7 días. También va a ver si es una orden de borrado, y podría intentar <a href="#limites">adivinar por los horarios</a>.</p>
       </div>
     </section>
 
     <section class="install" id="instalar">
       <div class="wrap">
         <div class="intro">
-          <h2>Probarlo desde el código.</h2>
-          <p>La primera versión va a venir lista para descargar. Mientras tanto, se puede compilar en Linux, macOS y Windows.</p>
+          <h2>Próximamente, para descargar.</h2>
+          <p>La primera versión llega para Linux, macOS y Windows. Mientras tanto, se puede compilar desde el código.</p>
         </div>
         <div class="start">
           <div>
@@ -132,7 +131,7 @@ cd shsh
 cargo run --release --locked --package shsh-client</pre>
               <button class="copy" type="button" data-done="Copiado" data-failed="Seleccionado: copialo con el teclado" hidden>Copiar comandos</button>
             </div>
-            <p class="after">Esta versión todavía no usa Tor. Para probar sin un servidor propio, seguí los pasos del <a href="https://github.com/devMathiuX/shsh#compilar-desde-el-código">README</a>.</p>
+            <p class="after">El código de hoy todavía se conecta directo, sin Tor ni buzones: el servidor ve tu dirección IP y quién le escribe a quién. Para probar sin un servidor propio, seguí los pasos del <a href="https://github.com/devMathiuX/shsh#compilar-desde-el-código">README</a>.</p>
           </div>
           <div>
             <h3>Después, dentro de Shsh</h3>
@@ -185,9 +184,8 @@ cargo run --release --locked --package shsh-client</pre>
       <div class="wrap">
         <h2>Antes de usarlo, tené en cuenta esto.</h2>
         <ul>
-          <li><h3>Nadie externo lo auditó.</h3><p>No es apto para comunicaciones de alto riesgo.</p></li>
-          <li><h3>El servidor puede adivinar quién habla con quién.</h3><p>No se le informa, pero ve qué cuentas existen, cuándo inician sesión, qué cuenta recibió una solicitud de contacto y cuándo se usa cada buzón. Con pocos usuarios, los horarios pueden alcanzar para deducirlo.</p></li>
-          <li><h3>Tu proveedor de internet ve que usás Tor.</h3><p>No ve a qué servidor de Shsh te conectás. En una red que bloquea Tor, Shsh no funciona.</p></li>
+          <li><h3>El servidor podría adivinar quién habla con quién.</h3><p>La primera versión no se lo va a decir, pero el servidor va a ver qué cuentas existen, cuándo inician sesión, qué cuenta recibió una solicitud de contacto y cuándo se usa cada buzón. Con pocos usuarios, los horarios pueden alcanzar para deducirlo.</p></li>
+          <li><h3>Tu proveedor de internet va a ver que usás Tor.</h3><p>No va a ver a qué servidor de Shsh te conectás. En una red que bloquea Tor, la primera versión no va a funcionar.</p></li>
           <li><h3>El borrado remoto no está garantizado.</h3><p>Un programa modificado puede ignorarlo, y no alcanza a capturas, copias ni backups.</p></li>
           <li><h3>Un equipo infectado puede leer todo.</h3><p>El cifrado protege el camino y los archivos guardados, no una computadora ya comprometida.</p></li>
           <li><h3>Sin la contraseña no hay vuelta atrás.</h3><p>No hay recuperación, copias de respaldo ni varios dispositivos por cuenta.</p></li>
