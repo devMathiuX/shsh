@@ -22,7 +22,7 @@ No tuvo una auditoría de seguridad externa. No es apto para comunicaciones de a
 - **El contacto:** se confía en que no divulgue la conversación. Se lo trata como hostil en todo lo que envía al programa.
 - **El servidor:** se confía en que entregue los mensajes. No se le confía el contenido ni, después de verificar el código, la identidad de los contactos.
 - **La red:** ninguna confianza.
-- **Las dependencias:** se confía en `vodozemac`, RustCrypto, `rustls` y SQLite, con versiones fijadas en `Cargo.lock`.
+- **Las dependencias:** se confía en `vodozemac`, `arti-client` (Tor), RustCrypto, `rustls` y SQLite, con versiones fijadas en `Cargo.lock`.
 
 ## De quién se protege
 
@@ -32,7 +32,8 @@ Puede leer, modificar, cortar y repetir el tráfico.
 
 - TLS obligatorio con verificación de certificados, sin opción para desactivarla.
 - Dentro de TLS, el contenido ya viaja cifrado de extremo a extremo.
-- **Queda expuesto:** la dirección del servidor, los horarios y el volumen aproximado del tráfico.
+- Todo pasa por Tor, así que la red del usuario no ve a qué servidor se conecta, y el último nodo de Tor solo ve una conexión TLS.
+- **Queda expuesto:** que se usa Tor, los horarios y el volumen aproximado del tráfico. Quien observa a la vez la red del usuario y la del servidor puede relacionarlas.
 
 ### A2. Servidor malicioso o comprometido
 
@@ -67,7 +68,7 @@ Es el atacante principal del diseño. Puede ver toda la cola y alterar cualquier
 
 - La base está cifrada con una clave aleatoria, protegida por la contraseña mediante Argon2id.
 - La resistencia depende de la contraseña: una débil se puede adivinar probando sin conexión.
-- **Queda expuesto:** la existencia de Shsh, el tamaño de los archivos, la cantidad de registros y las fechas de modificación.
+- **Queda expuesto:** la existencia de Shsh, que se usa Tor, el tamaño de los archivos, la cantidad de registros y las fechas de modificación.
 
 ### A6. Persona frente al equipo encendido
 
@@ -84,7 +85,7 @@ Es el atacante principal del diseño. Puede ver toda la cola y alterar cualquier
 
 | Dato | ¿Lo ve? | ¿Lo guarda? |
 |---|---|---|
-| Dirección IP | Sí | Solo en memoria, para limitar solicitudes |
+| Dirección IP | No: ve la de una salida de Tor | Solo en memoria, para limitar solicitudes |
 | Usuario y claves públicas | Sí | Sí |
 | Remitente y destinatario | Sí | Mientras el mensaje está pendiente |
 | Horarios de conexión y envío | Sí | Solo la fecha de cada pendiente |
@@ -130,7 +131,8 @@ Que el servidor oficial no guarde algo no impide que uno modificado lo haga.
 ## Fuera de alcance
 
 - Software malicioso, registradores de teclas o un sistema operativo comprometido
-- Anonimato frente al servidor o a la red
+- Ocultar al servidor quién habla con quién (en preparación, ver [`PRIVACY_DESIGN.md`](PRIVACY_DESIGN.md))
+- Redes que bloquean Tor
 - Negación plausible y ocultar que se usa Shsh
 - Ataques físicos avanzados contra la memoria
 - Coacción para revelar la contraseña

@@ -4,6 +4,8 @@ use std::{
     fs, io,
     ops::RangeInclusive,
     path::{Path, PathBuf},
+    thread,
+    time::Duration,
 };
 
 use directories::ProjectDirs;
@@ -61,9 +63,15 @@ impl Files {
         self.profile().exists()
     }
 
-    /// Deletes every file of the application. The profile has to be closed.
+    /// Where the Tor client keeps what it knows about the network.
+    pub fn tor(&self) -> PathBuf {
+        self.folder.join("tor")
+    }
+
+    /// Deletes every file of the application. The profile and Tor have to be closed.
     pub fn delete_everything(&self) -> io::Result<()> {
         self.delete_profile()?;
+        remove_tor(&self.tor())?;
         remove(&self.settings_file())?;
         // If a person keeps something else in it, the folder stays.
         let _ = fs::remove_dir(&self.folder);
@@ -120,6 +128,23 @@ impl Files {
     fn settings_file(&self) -> PathBuf {
         self.folder.join("settings.json")
     }
+}
+
+/// The Tor client closes its files a moment after it is dropped, and Windows does not
+/// delete open files.
+fn remove_tor(folder: &Path) -> io::Result<()> {
+    const ATTEMPTS: u32 = 60;
+    let mut result = Ok(());
+    for attempt in 0..ATTEMPTS {
+        if attempt > 0 {
+            thread::sleep(Duration::from_millis(50));
+        }
+        result = match fs::remove_dir_all(folder) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => return Ok(()),
+        };
+    }
+    result
 }
 
 fn remove(file: &Path) -> io::Result<()> {
