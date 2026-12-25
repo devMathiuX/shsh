@@ -23,11 +23,12 @@ use zeroize::Zeroizing;
 
 use crate::{
     Error, Result,
+    privacy::{Order, Shared},
     session::StoredSession,
     vault::{SealKey, WrappedMasterKey},
 };
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 const SCHEMA: &str = "
 CREATE TABLE vault (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -91,6 +92,8 @@ pub struct AccountStatus {
     pub registered: bool,
     /// When the server last confirmed a fallback key.
     pub fallback_confirmed_at_ms: Option<u64>,
+    /// Whether the person decided to delete the account.
+    pub leaving: bool,
 }
 
 /// How far the introduction between two people went.
@@ -124,6 +127,22 @@ pub struct ContactRecord {
     /// Whether something unreadable arrived since the last new session.
     pub needs_reset: bool,
     pub last_reset_ms: Option<u64>,
+    /// Whether they deleted their account.
+    pub gone: bool,
+    pub last_received_seq: u64,
+    /// Messages of the contact up to this sequence number were deleted.
+    pub cleared_up_to: u64,
+    /// The number that the last message got on the screen. It never goes back, so that
+    /// a number always means the same message.
+    pub last_number: u64,
+    /// Orders that the contact did not confirm, oldest first.
+    pub orders: Vec<Order>,
+    /// Orders of the contact that were carried out and not confirmed yet.
+    pub confirmations_due: Vec<MessageId>,
+    /// After how many seconds new messages expire.
+    pub expiry: Shared<Option<u32>>,
+    /// Whether new messages stay only in memory.
+    pub temporary: Shared<bool>,
 }
 
 /// How far a message of this account went.
@@ -139,12 +158,14 @@ pub enum Delivery {
     Failed,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct MessageRecord {
+    pub number: u64,
     /// `None` if the contact wrote it.
     pub delivery: Option<Delivery>,
     pub seq: u64,
     pub sent_at_ms: u64,
+    pub expires_at_ms: Option<u64>,
     pub text: Text,
 }
 
@@ -153,8 +174,18 @@ pub struct OutboxRecord {
     pub recipient: Username,
     pub olm_type: u8,
     pub ciphertext: Vec<u8>,
-    /// The contact and the message it carries, if it is one that is shown.
-    pub message: Option<(i64, MessageId)>,
+    /// Whether it is an order, which the server keeps until it is collected.
+    pub persistent: bool,
+    /// The message it carries, if it is one that is shown.
+    pub message: Option<OutboxMessage>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct OutboxMessage {
+    pub contact_id: i64,
+    pub id: MessageId,
+    pub seq: u64,
+    pub expires_at_ms: Option<u64>,
 }
 
 pub struct Store {
@@ -214,21 +245,22 @@ impl Store {
             return Err(Error::UnsupportedDatabase);
         }
 
-        let vault = connection.query_row(
-            "SELECT salt, memory_kib, iterations, parallelism, wrapped_key FROM vault",
-            [],
-            |row| {
-                Ok(WrappedMasterKey {
-                    salt: row.get(0)?,
-                    memory_kib: row.get(1)?,
-                    iterations: row.get(2)?,
-                    parallelism: row.get(3)?,
-                    wrapped: row.get(4)?,
-                })
-            },
-        )?;
-        let master = vault.unlock(password)?;
+        let master = read_vault(&connection)?.unlock(password)?;
         Ok(Self { connection, master })
+    }
+
+    pub fn check_password(&self, password: &SecretString) -> Result<()> {
+        read_vault(&self.connection)?.unlock(password).map(drop)
+    }
+
+    /// Without the wrapped keys, nobody can read the rest, whatever the password.
+    pub fn destroy_keys(&mut self) -> Result<()> {
+        self.transaction(|records| {
+            records.connection.execute_batch(
+                "DELETE FROM vault; UPDATE contacts SET chat_key = x''; DELETE FROM account;",
+            )?;
+            Ok(())
+        })
     }
 
     /// Runs `work` completely or not at all.
@@ -330,14 +362,23 @@ impl Records<'_> {
             [],
         )?;
         let id = self.connection.last_insert_rowid();
-        let chat_key = self
-            .master
-            .wrap(&id_context("chat-key", id)?, &SealKey::generate()?)?;
+        self.change_chat_key(id)?;
+        self.save_contact(id, contact)
+    }
+
+    /// Replaces the key of a chat, and encrypts what is left in it with the new one.
+    pub fn change_chat_key(&self, contact_id: i64) -> Result<()> {
+        let messages = self.messages(contact_id)?;
+        let context = id_context("chat-key", contact_id)?;
+        let chat_key = self.master.wrap(&context, &SealKey::generate()?)?;
         self.connection.execute(
             "UPDATE contacts SET chat_key = ?2 WHERE id = ?1",
-            params![id, chat_key],
+            params![contact_id, chat_key],
         )?;
-        self.save_contact(id, contact)
+        for (id, message) in &messages {
+            self.save_message(contact_id, id, message)?;
+        }
+        Ok(())
     }
 
     pub fn save_contact(&self, id: i64, contact: &ContactRecord) -> Result<()> {
@@ -396,17 +437,22 @@ impl Records<'_> {
     }
 
     pub fn messages(&self, contact_id: i64) -> Result<Vec<(MessageId, MessageRecord)>> {
-        let chat_key = self.chat_key(contact_id)?;
         let mut statement = self.connection.prepare(
             "SELECT message_id, sealed FROM messages WHERE contact_id = ?1 ORDER BY position",
         )?;
-        let rows = statement.query_map([contact_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        rows.map(|row| {
-            let (id, sealed): (MessageId, Vec<u8>) = row?;
-            let message = open_record(&chat_key, &message_context(contact_id, &id)?, &sealed)?;
-            Ok((id, message))
-        })
-        .collect()
+        let rows = statement
+            .query_map([contact_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<(MessageId, Vec<u8>)>>>()?;
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+        let chat_key = self.chat_key(contact_id)?;
+        rows.into_iter()
+            .map(|(id, sealed)| {
+                let message = open_record(&chat_key, &message_context(contact_id, &id)?, &sealed)?;
+                Ok((id, message))
+            })
+            .collect()
     }
 
     pub fn insert_message(
@@ -420,6 +466,14 @@ impl Records<'_> {
         self.connection.execute(
             "INSERT INTO messages (contact_id, message_id, sealed) VALUES (?1, ?2, ?3)",
             params![contact_id, id, sealed],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_message(&self, contact_id: i64, id: &MessageId) -> Result<()> {
+        self.connection.execute(
+            "DELETE FROM messages WHERE contact_id = ?1 AND message_id = ?2",
+            params![contact_id, id],
         )?;
         Ok(())
     }
@@ -530,6 +584,23 @@ impl Records<'_> {
         self.master
             .unwrap_key(&id_context("chat-key", contact_id)?, &wrapped)
     }
+}
+
+fn read_vault(connection: &Connection) -> Result<WrappedMasterKey> {
+    let vault = connection.query_row(
+        "SELECT salt, memory_kib, iterations, parallelism, wrapped_key FROM vault",
+        [],
+        |row| {
+            Ok(WrappedMasterKey {
+                salt: row.get(0)?,
+                memory_kib: row.get(1)?,
+                iterations: row.get(2)?,
+                parallelism: row.get(3)?,
+                wrapped: row.get(4)?,
+            })
+        },
+    )?;
+    Ok(vault)
 }
 
 fn connect(path: &Path) -> Result<Connection> {

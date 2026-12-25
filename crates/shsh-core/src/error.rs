@@ -27,6 +27,8 @@ pub enum Error {
     NoSession,
     #[error("too many messages were sent without an answer from the contact")]
     SendWindowFull,
+    #[error("too many deletions were not confirmed by the contact")]
+    TooManyDeletions,
     #[error("the message is too large")]
     MessageTooLarge,
     #[error("the operating system could not provide random bytes")]

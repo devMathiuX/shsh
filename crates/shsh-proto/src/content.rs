@@ -90,6 +90,16 @@ pub enum Body {
     SessionReset,
 }
 
+impl Body {
+    /// Whether the server keeps it until the recipient collects it, however long it takes.
+    pub fn is_persistent(&self) -> bool {
+        matches!(
+            self,
+            Self::DeleteMessage { .. } | Self::ClearChat { .. } | Self::AccountDeleted { .. }
+        )
+    }
+}
+
 /// Everything that travels encrypted, tied to the identities of both sides.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Envelope {

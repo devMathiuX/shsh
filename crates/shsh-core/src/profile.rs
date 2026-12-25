@@ -3,7 +3,7 @@
 //! The database is the only source of truth. Every operation loads what it needs,
 //! works on that copy and stores the result in one transaction.
 
-use std::path::Path;
+use std::{collections::HashMap, path::Path};
 
 use secrecy::SecretString;
 use shsh_proto::{
@@ -17,9 +17,11 @@ use crate::{
     Error, Result,
     contacts::Status,
     identity::{self, Purpose, identity_keys},
+    privacy::Temporary,
     session::{self, StoredSession, Window},
     store::{
-        AccountRecord, AccountStatus, ContactRecord, MessageRecord, OutboxRecord, Records, Store,
+        AccountRecord, AccountStatus, ContactRecord, MessageRecord, OutboxMessage, OutboxRecord,
+        Records, Store,
     },
     vault::random,
 };
@@ -38,6 +40,10 @@ pub struct Profile {
     server: ServerName,
     pub(crate) username: Username,
     pub(crate) keys: IdentityKeys,
+    /// Messages of temporary chats. They are gone once the profile closes.
+    pub(crate) temporary: HashMap<Username, Temporary>,
+    /// When the next message expires, or 0 if nobody looked yet.
+    pub(crate) next_expiry_ms: Option<u64>,
 }
 
 /// An encrypted message, ready to be handed to the server as it is.
@@ -45,6 +51,8 @@ pub struct Profile {
 pub struct Outgoing {
     pub delivery_id: [u8; 16],
     pub recipient: Username,
+    /// Whether the server keeps it until it is collected.
+    pub persistent: bool,
     pub olm_type: u8,
     pub ciphertext: Vec<u8>,
 }
@@ -61,10 +69,15 @@ pub struct Incoming {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Message {
     pub id: MessageId,
+    /// Identifies it inside its chat, for people. Deleting others does not change it.
+    pub number: u64,
     /// How far it went. `None` if the contact wrote it.
     pub delivery: Option<Delivery>,
     pub seq: u64,
     pub sent_at_ms: u64,
+    pub expires_at_ms: Option<u64>,
+    /// Whether it exists only in memory.
+    pub temporary: bool,
     pub text: Text,
 }
 
@@ -106,6 +119,8 @@ impl Profile {
             keys: identity_keys(&account.account),
             server: account.server,
             username: account.username,
+            temporary: HashMap::new(),
+            next_expiry_ms: Some(0),
         }
     }
 
@@ -143,7 +158,7 @@ impl Profile {
         Ok(confirmed.is_some_and(|at| now_ms.saturating_sub(at) >= FALLBACK_KEY_LIFE_MS))
     }
 
-    fn status(&mut self) -> Result<AccountStatus> {
+    pub(crate) fn status(&mut self) -> Result<AccountStatus> {
         Ok(self.store.transaction(|records| records.account())?.status)
     }
 
@@ -226,16 +241,34 @@ impl Profile {
             return Err(Error::MessageTooLarge);
         }
         let me = (&self.username, &self.keys);
-        self.store.transaction(|records| {
+        let sent = self.store.transaction(|records| {
             let (contact_id, mut contact) = records.contact(contact)?;
             contact.check_can_write()?;
             let body = Body::Text {
                 text,
-                expires_after_secs: None,
-                temporary: false,
+                expires_after_secs: contact.expiry.value,
+                temporary: contact.temporary.value,
             };
             send(records, me, (contact_id, &mut contact), body, now_ms)
-        })
+        })?;
+        self.note_expiry(sent.expires_at_ms);
+        if let Some(message) = sent.temporary {
+            self.keep_temporary(contact, sent.id, message);
+        }
+        Ok(sent.outgoing)
+    }
+
+    pub(crate) fn keep_temporary(
+        &mut self,
+        contact: &Username,
+        id: MessageId,
+        message: MessageRecord,
+    ) {
+        let temporary = self.temporary.entry(contact.clone()).or_default();
+        if message.delivery.is_none() {
+            temporary.unread = temporary.unread.saturating_add(1);
+        }
+        temporary.messages.push((id, message));
     }
 
     /// Messages the server has not accepted yet, oldest first and with their exact bytes.
@@ -247,6 +280,7 @@ impl Profile {
                 .map(|(delivery_id, record)| Outgoing {
                     delivery_id,
                     recipient: record.recipient,
+                    persistent: record.persistent,
                     olm_type: record.olm_type,
                     ciphertext: record.ciphertext,
                 })
@@ -265,37 +299,62 @@ impl Profile {
     }
 
     fn finish_pending(&mut self, delivery_id: &[u8; 16], delivery: Delivery) -> Result<()> {
-        self.store.transaction(|records| {
-            let sent = records.take_outbox(delivery_id)?;
-            let Some((contact_id, message_id)) = sent.and_then(|sent| sent.message) else {
-                return Ok(());
+        let sent = self.store.transaction(|records| {
+            let Some(sent) = records.take_outbox(delivery_id)? else {
+                return Ok(None);
             };
-            match records.message(contact_id, &message_id)? {
-                // The receipt can arrive before the answer of the server.
-                Some(mut message) if message.delivery == Some(Delivery::Pending) => {
-                    message.delivery = Some(delivery);
-                    records.save_message(contact_id, &message_id, &message)
-                }
-                _ => Ok(()),
+            if let Some(OutboxMessage { contact_id, id, .. }) = &sent.message
+                && let Some(mut message) = records.message(*contact_id, id)?
+                && advance(&mut message, delivery)
+            {
+                records.save_message(*contact_id, id, &message)?;
             }
-        })
+            Ok(Some(sent))
+        })?;
+        if let Some(sent) = sent
+            && let Some(message) = sent.message
+            && let Some(temporary) = self.temporary.get_mut(&sent.recipient)
+        {
+            for (id, record) in &mut temporary.messages {
+                if *id == message.id {
+                    advance(record, delivery);
+                }
+            }
+        }
+        Ok(())
     }
 
-    /// Writes the receipts that are due, one message for each contact.
+    /// Writes the receipts and confirmations that are due, up to one message of each kind
+    /// for each contact.
     pub fn write_receipts(&mut self, now_ms: u64) -> Result<()> {
         let me = (&self.username, &self.keys);
         self.store.transaction(|records| {
             for (id, mut contact) in records.contacts()? {
-                if contact.receipts_due.is_empty() || contact.status() != Status::Accepted {
+                if contact.status() != Status::Accepted {
                     continue;
                 }
-                let count = contact.receipts_due.len().min(MAX_IDS);
-                let message_ids = contact.receipts_due.drain(..count).collect();
-                let body = Body::Receipt { message_ids };
-                match send(records, me, (id, &mut contact), body, now_ms) {
-                    // They stay due, because the change to the contact was not stored.
-                    Ok(_) | Err(Error::SendWindowFull | Error::NoSession) => {}
-                    Err(error) => return Err(error),
+                for is_receipt in [true, false] {
+                    let due = if is_receipt {
+                        &mut contact.receipts_due
+                    } else {
+                        &mut contact.confirmations_due
+                    };
+                    if due.is_empty() {
+                        continue;
+                    }
+                    let count = due.len().min(MAX_IDS);
+                    let ids = due.drain(..count).collect();
+                    let body = if is_receipt {
+                        Body::Receipt { message_ids: ids }
+                    } else {
+                        Body::DeletionApplied { order_ids: ids }
+                    };
+                    match send(records, me, (id, &mut contact), body, now_ms) {
+                        Ok(_) => {}
+                        // They stay due, because the change to the contact is not stored.
+                        Err(Error::SendWindowFull | Error::NoSession) => break,
+                        Err(error) => return Err(error),
+                    }
                 }
             }
             Ok(())
@@ -303,21 +362,55 @@ impl Profile {
     }
 
     pub fn messages(&mut self, contact: &Username) -> Result<Vec<Message>> {
-        self.store.transaction(|records| {
+        let saved = self.store.transaction(|records| {
             let (contact_id, _) = records.contact(contact)?;
-            let messages = records.messages(contact_id)?;
-            Ok(messages
-                .into_iter()
-                .map(|(id, record)| Message {
-                    id,
-                    delivery: record.delivery,
-                    seq: record.seq,
-                    sent_at_ms: record.sent_at_ms,
-                    text: record.text,
-                })
-                .collect())
-        })
+            records.messages(contact_id)
+        })?;
+        let temporary = self.temporary.get(contact);
+        let temporary = temporary.map_or(&[][..], |temporary| &temporary.messages);
+        let mut messages: Vec<_> = saved
+            .into_iter()
+            .map(|(id, record)| describe(id, record, false))
+            .chain(
+                temporary
+                    .iter()
+                    .map(|(id, record)| describe(*id, record.clone(), true)),
+            )
+            .collect();
+        messages.sort_by_key(|message| message.number);
+        Ok(messages)
     }
+}
+
+fn describe(id: MessageId, record: MessageRecord, temporary: bool) -> Message {
+    Message {
+        id,
+        number: record.number,
+        delivery: record.delivery,
+        seq: record.seq,
+        sent_at_ms: record.sent_at_ms,
+        expires_at_ms: record.expires_at_ms,
+        temporary,
+        text: record.text,
+    }
+}
+
+/// Notes what the server said, unless the receipt arrived before.
+fn advance(message: &mut MessageRecord, delivery: Delivery) -> bool {
+    let pending = message.delivery == Some(Delivery::Pending);
+    if pending {
+        message.delivery = Some(delivery);
+    }
+    pending
+}
+
+/// What [`send`] left ready.
+pub(crate) struct Sent {
+    pub id: MessageId,
+    pub outgoing: Outgoing,
+    pub expires_at_ms: Option<u64>,
+    /// A message to keep only in memory.
+    pub temporary: Option<MessageRecord>,
 }
 
 /// Encrypts `body` and stores it with the new session state, ready to be delivered.
@@ -327,7 +420,7 @@ pub(crate) fn send(
     (contact_id, contact): (i64, &mut ContactRecord),
     body: Body,
     now_ms: u64,
-) -> Result<Outgoing> {
+) -> Result<Sent> {
     let (session_id, mut stored) = records
         .sessions(contact_id)?
         .into_iter()
@@ -357,34 +450,64 @@ pub(crate) fn send(
     let outgoing = Outgoing {
         delivery_id: random()?,
         recipient: contact.username.clone(),
+        persistent: envelope.body.is_persistent(),
         olm_type: u8::try_from(olm_type).map_err(|_| Error::Encryption)?,
         ciphertext,
     };
 
+    let mut message = None;
+    let mut temporary = None;
+    let mut expires_at_ms = None;
+    if let Body::Text {
+        text,
+        expires_after_secs,
+        temporary: only_in_memory,
+    } = &envelope.body
+    {
+        expires_at_ms = expires_after_secs.map(|secs| expiry(now_ms, secs));
+        contact.last_number += 1;
+        let record = MessageRecord {
+            number: contact.last_number,
+            delivery: Some(Delivery::Pending),
+            seq: envelope.seq,
+            sent_at_ms: now_ms,
+            expires_at_ms,
+            text: text.clone(),
+        };
+        if *only_in_memory {
+            temporary = Some(record);
+        } else {
+            records.insert_message(contact_id, &envelope.message_id, &record)?;
+        }
+        message = Some(OutboxMessage {
+            contact_id,
+            id: envelope.message_id,
+            seq: envelope.seq,
+            expires_at_ms,
+        });
+    }
     records.save_session(contact_id, session_id, &stored)?;
     records.save_contact(contact_id, contact)?;
-    if let Body::Text { text, .. } = &envelope.body {
-        records.insert_message(
-            contact_id,
-            &envelope.message_id,
-            &MessageRecord {
-                delivery: Some(Delivery::Pending),
-                seq: envelope.seq,
-                sent_at_ms: now_ms,
-                text: text.clone(),
-            },
-        )?;
-    }
     records.insert_outbox(
         &outgoing.delivery_id,
         &OutboxRecord {
             recipient: outgoing.recipient.clone(),
             olm_type: outgoing.olm_type,
             ciphertext: outgoing.ciphertext.clone(),
-            message: is_text.then_some((contact_id, envelope.message_id)),
+            persistent: outgoing.persistent,
+            message,
         },
     )?;
-    Ok(outgoing)
+    Ok(Sent {
+        id: envelope.message_id,
+        outgoing,
+        expires_at_ms,
+        temporary,
+    })
+}
+
+pub(crate) fn expiry(from_ms: u64, secs: u32) -> u64 {
+    from_ms.saturating_add(u64::from(secs) * 1000)
 }
 
 /// Stores a new session and drops the least recently used one if there are too many.
