@@ -260,6 +260,10 @@ En la versión 1 un cambio de clave no ocurre en el uso normal, así que indica 
 - Son idempotentes: repetir una no cambia el resultado, y se vuelve a responder `DeletionApplied`.
 - Una orden solo actúa sobre la conversación con quien la envió.
 - La interfaz muestra «borrado solicitado» al enviarla y «borrado confirmado» al recibir `DeletionApplied`. Si esa respuesta vence en la cola, queda «solicitado».
+- Una orden se envía al contacto aceptado, también si está bloqueado. A un contacto con la clave cambiada, eliminado o sin aceptar no se le puede pedir: el borrado es solo local y la interfaz lo dice.
+- Las órdenes de un contacto bloqueado o con la clave cambiada se cumplen si llegan por una sesión con la clave fijada. Al bloqueado se le confirma recién al desbloquearlo.
+- Quien borra también descarta sus textos sin enviar. Si uno ya estaba en camino, la orden llega después.
+- Cada contacto admite 98 órdenes `DeleteMessage` sin confirmar. Después hay que usar `/vaciar`, cuya confirmación vale por todas las anteriores. Los otros dos lugares del cupo del servidor quedan para vaciar y para eliminar la cuenta.
 
 ### Cada orden
 
@@ -272,7 +276,7 @@ En la versión 1 un cambio de clave no ocurre en el uso normal, así que indica 
 - `SetExpiry` y `SetTemporary` llevan una revisión que aumenta en 1 con cada cambio, y gana la mayor. En un empate gana la opción más privada: el plazo más corto o el chat temporal activado.
 - Cada `Text` lleva sus propias marcas, así que un cambio solo afecta a los mensajes nuevos.
 - El vencimiento cuenta desde la hora más temprana entre `sent_at` y la recepción local.
-- Los mensajes vencidos se eliminan al abrir la aplicación, antes de mostrar nada.
+- Los mensajes vencidos se eliminan al abrir la aplicación, antes de mostrar nada. Uno que llega vencido se confirma sin guardarlo ni mostrarlo.
 - De un mensaje temporal se guardan solo el estado de la sesión, los ID y el `seq`. Mientras espera en el emisor o el servidor existe su texto cifrado. Se pierde al cerrar o bloquear la aplicación, y la interfaz lo avisa al activar el modo.
 
 ### Eliminar la cuenta
@@ -282,7 +286,9 @@ En la versión 1 un cambio de clave no ocurre en el uso normal, así que indica 
 3. El servidor borra las claves, la cola recibida y los envíos comunes pendientes. Conserva las órdenes persistentes enviadas y guarda el hash del nombre.
 4. Al recibir `AccountRemoved`, destruir las claves y los archivos locales.
 
-Sin conexión, el cliente avisa y no continúa sin permiso explícito.
+El primer paso vacía además todos los chats locales. Desde ahí no hay vuelta atrás: si la aplicación se cierra, sigue al volver a abrirla y desbloquearla.
+
+Sin conexión, el cliente avisa y no continúa sin permiso explícito. Con ese permiso elimina solo los datos locales: la cuenta queda en el servidor, sin nadie que tenga sus claves, y los contactos no reciben el pedido.
 
 El hash es HMAC-SHA-256 sobre `shsh/v1/deleted-username`, un byte cero y el nombre. La clave es un secreto del servidor guardado fuera de la base. Si la base tiene nombres eliminados y falta esa clave, el servidor no arranca.
 
