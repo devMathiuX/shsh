@@ -1,9 +1,11 @@
 name: Release
 
-# Publishes the programs when a version tag is pushed.
+# Publishes the programs when a version tag is created. Started by hand on a
+# branch, it only builds them.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -39,6 +41,7 @@ jobs:
           rustup toolchain install
           rustup target add "$TARGET"
       - name: Check that the tag is the version of the program
+        if: github.ref_type == 'tag'
         run: |
           version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           test "$GITHUB_REF_NAME" = "v$version"
@@ -64,6 +67,7 @@ jobs:
 
   publish:
     needs: build
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -80,5 +84,8 @@ jobs:
           cd dist
           sha256sum shsh-* > SHA256SUMS
           cat SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --generate-notes ./*
+          # The release already exists when the tag was created from its page.
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" ||
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+              --verify-tag --generate-notes
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" ./*
