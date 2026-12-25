@@ -22,7 +22,7 @@ Shsh is a chat for two people with end-to-end encryption that runs entirely in t
 
 - A terminal. On Windows, use *Terminal* or *PowerShell*.
 - A network that allows Tor.
-- The name of a Shsh server, such as `chat.example.com`. The person who runs it gives it to you. Both people have to use the same one. If you do not have one, you can [run your own](docs/DEPLOY.md) (guide in Spanish).
+- A server, the same one for both people. Shsh already comes with a public one, `shsh-chat.fly.dev`. You can also use another one or [run your own](docs/DEPLOY.md) (guide in Spanish).
 
 ## Install
 
@@ -32,7 +32,7 @@ Meanwhile, you can [build it from source](#build-from-source).
 
 ## Send your first message
 
-1. Open Shsh. Choose the language and type the name of the server.
+1. Open Shsh. Choose the language and press `Enter` to use the public server, or type the name of another one.
 2. Choose your username and a password. The program suggests a phrase, which you can use with `Tab`. Write it down before going on, because it asks for it again. **Keep it safe: it cannot be recovered.**
 3. Type `/add` and the name of the other person, for example `/add felipe`.
 4. The other person sees your request, which can take a while to appear. They open it with `Enter`, choose *Accept* and confirm with `Enter`.
@@ -45,7 +45,9 @@ Next to your messages, `✓` means that the server has it and `✓✓` that it r
 
 **How do I open it again?** From the same folder, with `./shsh`, or `.\shsh.exe` on Windows. It only asks for the password.
 
-**It does not connect.** Check the name of the server with the person who runs it. If it is right, your network may block Tor: try another one. Messages you write in the meantime are sent when the connection comes back.
+**It takes a while to connect.** It is normal for the first time to take about 10 seconds, because it connects over Tor.
+
+**It does not connect.** Your network may block Tor: try another one. If you use your own server or somebody else's, check its name. Messages you write in the meantime are sent when the connection comes back.
 
 **Where is my data?** Encrypted, in a folder of your user:
 
@@ -124,6 +126,7 @@ This is what the server sees:
 | Whether a message is a deletion order | Yes |
 
 - **Your internet provider** sees that you use Tor, but not which server you connect to.
+- **The public server** runs on Fly.io. That company cannot read the messages, but it sees the same as the server.
 - **Timing gives clues.** A malicious server can compare when an account connects with when certain mailboxes are used. If there are only two accounts, it is obvious who talks to whom.
 - **Comparing the code matters.** Without that step, a malicious server could pass for the other person on first contact.
 - **Deleting is a request.** On the other person's device it is not guaranteed: a modified program can ignore it, and it does not reach screenshots, copies or backups.
@@ -135,8 +138,6 @@ This is what the server sees:
 If you find a security flaw, follow the steps in [`SECURITY.md`](SECURITY.md).
 
 ## Build from source
-
-A full chat over Tor against a published server has not been tested yet.
 
 You need [Rust](https://rustup.rs) and a C compiler.
 

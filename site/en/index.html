@@ -131,17 +131,17 @@ cd shsh
 cargo run --release --locked --package shsh-client</pre>
               <button class="copy" type="button" data-done="Copied" data-failed="Selected: copy it with the keyboard" hidden>Copy commands</button>
             </div>
-            <p class="after">A full chat over Tor against a published server has not been tested yet. To try it without a server of your own, follow the steps in the <a href="https://github.com/devMathiuX/shsh/blob/main/README.en.md#build-from-source">README</a>.</p>
+            <p class="after">To try it only on your device, without the internet, follow the steps in the <a href="https://github.com/devMathiuX/shsh/blob/main/README.en.md#build-from-source">README</a>.</p>
           </div>
           <div>
             <h3>Then, inside Shsh</h3>
             <ol class="steps">
-              <li><span>Choose the language and type the name of the server. Both people have to use the same one.</span></li>
+              <li><span>Choose the language and press <kbd>Enter</kbd> to use the public server. Both people have to use the same one.</span></li>
               <li><span>Choose a username and a password. Keep it safe: it cannot be recovered.</span></li>
               <li><span>Type <code>/add</code> and the other person’s name.</span></li>
               <li><span>Once they accept, open the chat with <kbd>Enter</kbd> and write to them.</span></li>
             </ol>
-            <p class="after">No server? You can <a href="https://github.com/devMathiuX/shsh/blob/main/docs/DEPLOY.md">run your own</a> with Docker and a domain (guide in Spanish).</p>
+            <p class="after">Prefer your own server? You can <a href="https://github.com/devMathiuX/shsh/blob/main/docs/DEPLOY.md">run your own</a> with Docker and a domain (guide in Spanish).</p>
           </div>
         </div>
       </div>
@@ -184,7 +184,7 @@ cargo run --release --locked --package shsh-client</pre>
       <div class="wrap">
         <h2>Before you use it, keep this in mind.</h2>
         <ul>
-          <li><h3>The server can guess who talks to whom.</h3><p>It is not told, but it sees which accounts exist, when they sign in, which account received a contact request and when each mailbox is used. With few users, the timing can be enough to work it out.</p></li>
+          <li><h3>The server can guess who talks to whom.</h3><p>It is not told, but it sees which accounts exist, when they sign in, which account received a contact request and when each mailbox is used. With few users, the timing can be enough to work it out. The public server runs on Fly.io, which sees the same.</p></li>
           <li><h3>Your internet provider sees that you use Tor.</h3><p>It does not see which Shsh server you connect to. On a network that blocks Tor, Shsh does not work.</p></li>
           <li><h3>Remote deletion is not guaranteed.</h3><p>A modified program can ignore it, and it does not reach screenshots, copies or backups.</p></li>
           <li><h3>An infected device can read everything.</h3><p>Encryption protects the route and the saved files, not a computer that is already compromised.</p></li>

@@ -131,17 +131,17 @@ cd shsh
 cargo run --release --locked --package shsh-client</pre>
               <button class="copy" type="button" data-done="Copiado" data-failed="Seleccionado: copialo con el teclado" hidden>Copiar comandos</button>
             </div>
-            <p class="after">Todavía no se probó un chat completo por Tor contra un servidor publicado. Para probar sin un servidor propio, seguí los pasos del <a href="https://github.com/devMathiuX/shsh#compilar-desde-el-código">README</a>.</p>
+            <p class="after">Para probarlo solo en tu equipo, sin internet, seguí los pasos del <a href="https://github.com/devMathiuX/shsh#compilar-desde-el-código">README</a>.</p>
           </div>
           <div>
             <h3>Después, dentro de Shsh</h3>
             <ol class="steps">
-              <li><span>Elegí el idioma y escribí el nombre del servidor. Las dos personas tienen que usar el mismo.</span></li>
+              <li><span>Elegí el idioma y apretá <kbd>Enter</kbd> para usar el servidor público. Las dos personas tienen que usar el mismo.</span></li>
               <li><span>Elegí un usuario y una contraseña. Guardala bien: no se puede recuperar.</span></li>
               <li><span>Escribí <code>/agregar</code> y el nombre de la otra persona.</span></li>
               <li><span>Cuando acepte, abrí el chat con <kbd>Enter</kbd> y escribile.</span></li>
             </ol>
-            <p class="after">¿No tienen un servidor? Pueden <a href="https://github.com/devMathiuX/shsh/blob/main/docs/DEPLOY.md">levantar el suyo</a> con Docker y un dominio.</p>
+            <p class="after">¿Prefieren un servidor propio? Pueden <a href="https://github.com/devMathiuX/shsh/blob/main/docs/DEPLOY.md">levantar el suyo</a> con Docker y un dominio.</p>
           </div>
         </div>
       </div>
@@ -184,7 +184,7 @@ cargo run --release --locked --package shsh-client</pre>
       <div class="wrap">
         <h2>Antes de usarlo, tené en cuenta esto.</h2>
         <ul>
-          <li><h3>El servidor puede adivinar quién habla con quién.</h3><p>No se le informa, pero ve qué cuentas existen, cuándo inician sesión, qué cuenta recibió una solicitud de contacto y cuándo se usa cada buzón. Con pocos usuarios, los horarios pueden alcanzar para deducirlo.</p></li>
+          <li><h3>El servidor puede adivinar quién habla con quién.</h3><p>No se le informa, pero ve qué cuentas existen, cuándo inician sesión, qué cuenta recibió una solicitud de contacto y cuándo se usa cada buzón. Con pocos usuarios, los horarios pueden alcanzar para deducirlo. El servidor público funciona en Fly.io, que ve lo mismo.</p></li>
           <li><h3>Tu proveedor de internet ve que usás Tor.</h3><p>No ve a qué servidor de Shsh te conectás. En una red que bloquea Tor, Shsh no funciona.</p></li>
           <li><h3>El borrado remoto no está garantizado.</h3><p>Un programa modificado puede ignorarlo, y no alcanza a capturas, copias ni backups.</p></li>
           <li><h3>Un equipo infectado puede leer todo.</h3><p>El cifrado protege el camino y los archivos guardados, no una computadora ya comprometida.</p></li>
