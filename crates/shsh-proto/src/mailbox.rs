@@ -21,9 +21,7 @@ const LENGTH_PREFIX: usize = 2;
 
 /// Whether some sealed bytes have one of the sizes that every client sends.
 pub fn is_sealed_size(len: usize) -> bool {
-    LETTER_SIZES
-        .iter()
-        .any(|size| size + SEAL_OVERHEAD == len)
+    LETTER_SIZES.iter().any(|size| size + SEAL_OVERHEAD == len)
 }
 
 /// 32 bytes that must not be known by others. Wiped on drop and never printed.

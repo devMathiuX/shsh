@@ -115,7 +115,11 @@ impl Device {
     /// Does what the engine asks for and processes what arrives soon.
     async fn step(&mut self) {
         let now = self.now();
-        self.engine().tick(now).unwrap();
+        let is_due = self.engine().wake_at_ms().is_some_and(|at| at <= now);
+        // The application does it every second, or when there is something to do.
+        if is_due || self.sockets.is_empty() {
+            self.engine().tick(now).unwrap();
+        }
         while let Some(action) = self.engine().next_action() {
             match action {
                 Action::Open(link) => {
