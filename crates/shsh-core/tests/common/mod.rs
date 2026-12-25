@@ -2,10 +2,11 @@ use std::path::PathBuf;
 
 use secrecy::SecretString;
 use shsh_core::{
-    identity::{SignedKey, VerifiedIdentity, VerifiedKey},
+    identity::{VerifiedIdentity, VerifiedKey},
     profile::{Incoming, Outgoing, Profile, Received},
 };
 use shsh_proto::{
+    SignedKey,
     content::Body,
     names::{ServerName, Username},
 };
@@ -59,7 +60,7 @@ impl Person {
 
     pub fn identity(&mut self) -> VerifiedIdentity {
         let signed = self.profile().signed_identity().unwrap();
-        signed.verify(&server()).unwrap()
+        VerifiedIdentity::check(&signed, &server()).unwrap()
     }
 
     pub fn verify(&mut self, key: &SignedKey) -> VerifiedKey {
@@ -68,7 +69,6 @@ impl Person {
 
     pub fn one_time_key(&mut self) -> VerifiedKey {
         let keys = self.profile().generate_one_time_keys(1).unwrap();
-        self.profile().mark_keys_as_published().unwrap();
         self.verify(&keys[0])
     }
 

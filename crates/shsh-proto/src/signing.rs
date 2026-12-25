@@ -2,10 +2,14 @@
 
 use thiserror::Error;
 
+pub const REGISTER: &str = "shsh/v1/register";
+pub const LOGIN: &str = "shsh/v1/login";
+pub const DELETE_ACCOUNT: &str = "shsh/v1/delete-account";
 pub const IDENTITY: &str = "shsh/v1/identity";
 pub const ONE_TIME_KEY: &str = "shsh/v1/one-time-key";
 pub const FALLBACK_KEY: &str = "shsh/v1/fallback-key";
 pub const VERIFICATION_CODE: &str = "shsh/v1/verification-code";
+pub const DELETED_USERNAME: &str = "shsh/v1/deleted-username";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
 #[error("a field is longer than 65535 bytes")]

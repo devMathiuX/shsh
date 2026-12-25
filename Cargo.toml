@@ -15,10 +15,13 @@ repository = "https://github.com/devMathiuX/shsh"
 publish = false
 
 [workspace.dependencies]
+shsh-core = { path = "crates/shsh-core" }
 shsh-proto = { path = "crates/shsh-proto" }
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "zeroize"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "ws"] }
 chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc", "zeroize"] }
 getrandom = "0.4.4"
+hmac = "0.13.0"
 postcard = { version = "1.2.0", default-features = false, features = ["alloc"] }
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
 secrecy = "0.10.3"
@@ -27,6 +30,8 @@ serde_json = "1.0.154"
 sha2 = "0.11.3"
 tempfile = "3.27.0"
 thiserror = "2.0.24"
+tokio = { version = "1.55.0", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect"] }
 vodozemac = "0.12.0"
 zeroize = { version = "1.9.2", features = ["derive"] }
 

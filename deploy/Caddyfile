@@ -1,0 +1,15 @@
+{
+	# Request errors include the address of the client, so they are not logged.
+	log default {
+		exclude http.log.error http.handlers.reverse_proxy
+	}
+}
+
+{$SHSH_SERVER_NAME} {
+	handle /v1/ws {
+		reverse_proxy server:8080
+	}
+	handle {
+		respond 404
+	}
+}
