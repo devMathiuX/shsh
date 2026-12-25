@@ -1,0 +1,493 @@
+//! The encrypted local database.
+//!
+//! Only random or sequential identifiers are stored in the clear. Everything else is
+//! sealed, with the kind of record and its identifiers as associated data, so records
+//! cannot be swapped.
+
+use std::{
+    fs::{self, OpenOptions},
+    path::Path,
+};
+
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use secrecy::SecretString;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use shsh_proto::{
+    IdentityKeys,
+    content::{MessageId, Text},
+    names::{ServerName, Username},
+    signing,
+};
+use vodozemac::olm::{Account, AccountPickle};
+use zeroize::Zeroizing;
+
+use crate::{
+    Error, Result,
+    session::StoredSession,
+    vault::{SealKey, WrappedMasterKey},
+};
+
+const SCHEMA_VERSION: i64 = 1;
+const SCHEMA: &str = "
+CREATE TABLE vault (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    salt BLOB NOT NULL,
+    memory_kib INTEGER NOT NULL,
+    iterations INTEGER NOT NULL,
+    parallelism INTEGER NOT NULL,
+    wrapped_key BLOB NOT NULL
+) STRICT;
+CREATE TABLE account (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    sealed BLOB NOT NULL
+) STRICT;
+CREATE TABLE contacts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_key BLOB NOT NULL,
+    sealed BLOB NOT NULL
+) STRICT;
+CREATE TABLE sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    contact_id INTEGER NOT NULL REFERENCES contacts (id),
+    sealed BLOB NOT NULL
+) STRICT;
+CREATE INDEX sessions_by_contact ON sessions (contact_id);
+CREATE TABLE messages (
+    position INTEGER PRIMARY KEY AUTOINCREMENT,
+    contact_id INTEGER NOT NULL REFERENCES contacts (id),
+    message_id BLOB NOT NULL,
+    sealed BLOB NOT NULL,
+    UNIQUE (contact_id, message_id)
+) STRICT;
+CREATE TABLE seen_messages (
+    contact_id INTEGER NOT NULL REFERENCES contacts (id),
+    message_id BLOB NOT NULL,
+    PRIMARY KEY (contact_id, message_id)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE seen_deliveries (
+    contact_id INTEGER NOT NULL REFERENCES contacts (id),
+    delivery_id BLOB NOT NULL,
+    PRIMARY KEY (contact_id, delivery_id)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE outbox (
+    position INTEGER PRIMARY KEY AUTOINCREMENT,
+    delivery_id BLOB NOT NULL UNIQUE,
+    sealed BLOB NOT NULL
+) STRICT;
+";
+
+pub struct AccountRecord {
+    pub server: ServerName,
+    pub username: Username,
+    pub account: Account,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct ContactRecord {
+    pub username: Username,
+    pub keys: IdentityKeys,
+    pub last_sent_seq: u64,
+    /// Orders this contact's sessions by last use.
+    pub session_clock: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct MessageRecord {
+    pub from_me: bool,
+    pub seq: u64,
+    pub sent_at_ms: u64,
+    pub text: Text,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct OutboxRecord {
+    pub recipient: Username,
+    pub olm_type: u8,
+    pub ciphertext: Vec<u8>,
+}
+
+pub struct Store {
+    connection: Connection,
+    master: SealKey,
+}
+
+impl Store {
+    pub fn create(path: &Path, password: &SecretString, account: &AccountRecord) -> Result<Self> {
+        let (vault, master) = WrappedMasterKey::create(password)?;
+        // `create_new` fails if the file exists, so a database is never overwritten.
+        private_file_options().open(path)?;
+
+        let result = Self::initialize(path, &vault, master, account);
+        if result.is_err() {
+            // The file was created above and has no data worth keeping.
+            let _ = fs::remove_file(path);
+        }
+        result
+    }
+
+    fn initialize(
+        path: &Path,
+        vault: &WrappedMasterKey,
+        master: SealKey,
+        account: &AccountRecord,
+    ) -> Result<Self> {
+        let mut store = Self {
+            connection: connect(path)?,
+            master,
+        };
+        store.transaction(|records| {
+            records.connection.execute_batch(SCHEMA)?;
+            records
+                .connection
+                .pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            records.connection.execute(
+                "INSERT INTO vault VALUES (1, ?1, ?2, ?3, ?4, ?5)",
+                params![
+                    vault.salt,
+                    vault.memory_kib,
+                    vault.iterations,
+                    vault.parallelism,
+                    vault.wrapped
+                ],
+            )?;
+            records.save_account(account)
+        })?;
+        Ok(store)
+    }
+
+    pub fn open(path: &Path, password: &SecretString) -> Result<Self> {
+        restrict_permissions(path)?;
+        let connection = connect(path)?;
+        let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version != SCHEMA_VERSION {
+            return Err(Error::UnsupportedDatabase);
+        }
+
+        let vault = connection.query_row(
+            "SELECT salt, memory_kib, iterations, parallelism, wrapped_key FROM vault",
+            [],
+            |row| {
+                Ok(WrappedMasterKey {
+                    salt: row.get(0)?,
+                    memory_kib: row.get(1)?,
+                    iterations: row.get(2)?,
+                    parallelism: row.get(3)?,
+                    wrapped: row.get(4)?,
+                })
+            },
+        )?;
+        let master = vault.unlock(password)?;
+        Ok(Self { connection, master })
+    }
+
+    /// Runs `work` completely or not at all.
+    pub fn transaction<T>(&mut self, work: impl FnOnce(&Records<'_>) -> Result<T>) -> Result<T> {
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let value = work(&Records {
+            connection: &transaction,
+            master: &self.master,
+        })?;
+        transaction.commit()?;
+        self.truncate_log();
+        Ok(value)
+    }
+
+    /// Empties the write-ahead log. It keeps old versions of changed records, such as
+    /// session states whose keys were already used, and deleted ones.
+    fn truncate_log(&self) {
+        // The change is already saved, so a failure here must not look like it was lost.
+        // The next transaction tries again.
+        let _ = self
+            .connection
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+    }
+}
+
+/// Access to the records inside a transaction.
+pub struct Records<'a> {
+    connection: &'a Connection,
+    master: &'a SealKey,
+}
+
+impl Records<'_> {
+    pub fn account(&self) -> Result<AccountRecord> {
+        let sealed: Vec<u8> =
+            self.connection
+                .query_row("SELECT sealed FROM account", [], |row| row.get(0))?;
+        let bytes = self.master.open(&context("account", &[])?, &sealed)?;
+        let (server, username, pickle): (ServerName, Username, AccountPickle) =
+            serde_json::from_slice(&bytes).map_err(|_| Error::CorruptDatabase)?;
+        Ok(AccountRecord {
+            server,
+            username,
+            account: Account::from_pickle(pickle),
+        })
+    }
+
+    pub fn save_account(&self, account: &AccountRecord) -> Result<()> {
+        let value = (&account.server, &account.username, account.account.pickle());
+        // Olm states need a self-describing format, which `postcard` is not.
+        let bytes = Zeroizing::new(serde_json::to_vec(&value).map_err(|_| Error::Encryption)?);
+        let sealed = self.master.seal(&context("account", &[])?, &bytes)?;
+        self.connection.execute(
+            "INSERT INTO account VALUES (1, ?1) ON CONFLICT (id) DO UPDATE SET sealed = ?1",
+            [sealed],
+        )?;
+        Ok(())
+    }
+
+    pub fn contacts(&self) -> Result<Vec<(i64, ContactRecord)>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT id, sealed FROM contacts ORDER BY id")?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.map(|row| {
+            let (id, sealed): (i64, Vec<u8>) = row?;
+            let contact = open_record(self.master, &id_context("contact", id)?, &sealed)?;
+            Ok((id, contact))
+        })
+        .collect()
+    }
+
+    /// Names are encrypted, so finding one means opening every contact.
+    pub fn contact(&self, username: &Username) -> Result<(i64, ContactRecord)> {
+        self.contacts()?
+            .into_iter()
+            .find(|(_, contact)| contact.username == *username)
+            .ok_or(Error::UnknownContact)
+    }
+
+    pub fn insert_contact(&self, contact: &ContactRecord) -> Result<()> {
+        // The identifier is part of the associated data, so it has to exist first.
+        self.connection.execute(
+            "INSERT INTO contacts (chat_key, sealed) VALUES (x'', x'')",
+            [],
+        )?;
+        let id = self.connection.last_insert_rowid();
+        let chat_key = self
+            .master
+            .wrap(&id_context("chat-key", id)?, &SealKey::generate()?)?;
+        self.connection.execute(
+            "UPDATE contacts SET chat_key = ?2 WHERE id = ?1",
+            params![id, chat_key],
+        )?;
+        self.save_contact(id, contact)
+    }
+
+    pub fn save_contact(&self, id: i64, contact: &ContactRecord) -> Result<()> {
+        let sealed = seal_record(self.master, &id_context("contact", id)?, contact)?;
+        self.connection.execute(
+            "UPDATE contacts SET sealed = ?2 WHERE id = ?1",
+            params![id, sealed],
+        )?;
+        Ok(())
+    }
+
+    pub fn sessions(&self, contact_id: i64) -> Result<Vec<(i64, StoredSession)>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT id, sealed FROM sessions WHERE contact_id = ?1")?;
+        let rows = statement.query_map([contact_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.map(|row| {
+            let (id, sealed): (i64, Vec<u8>) = row?;
+            let bytes = self
+                .master
+                .open(&session_context(contact_id, id)?, &sealed)?;
+            Ok((id, StoredSession::from_bytes(&bytes)?))
+        })
+        .collect()
+    }
+
+    pub fn insert_session(&self, contact_id: i64, session: &StoredSession) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO sessions (contact_id, sealed) VALUES (?1, x'')",
+            [contact_id],
+        )?;
+        self.save_session(contact_id, self.connection.last_insert_rowid(), session)
+    }
+
+    pub fn save_session(&self, contact_id: i64, id: i64, session: &StoredSession) -> Result<()> {
+        let sealed = self
+            .master
+            .seal(&session_context(contact_id, id)?, &session.to_bytes()?)?;
+        self.connection.execute(
+            "UPDATE sessions SET sealed = ?2 WHERE id = ?1",
+            params![id, sealed],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_session(&self, id: i64) -> Result<()> {
+        self.connection
+            .execute("DELETE FROM sessions WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    pub fn messages(&self, contact_id: i64) -> Result<Vec<(MessageId, MessageRecord)>> {
+        let chat_key = self.chat_key(contact_id)?;
+        let mut statement = self.connection.prepare(
+            "SELECT message_id, sealed FROM messages WHERE contact_id = ?1 ORDER BY position",
+        )?;
+        let rows = statement.query_map([contact_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.map(|row| {
+            let (id, sealed): (MessageId, Vec<u8>) = row?;
+            let message = open_record(&chat_key, &message_context(contact_id, &id)?, &sealed)?;
+            Ok((id, message))
+        })
+        .collect()
+    }
+
+    pub fn insert_message(
+        &self,
+        contact_id: i64,
+        id: &MessageId,
+        message: &MessageRecord,
+    ) -> Result<()> {
+        let chat_key = self.chat_key(contact_id)?;
+        let sealed = seal_record(&chat_key, &message_context(contact_id, id)?, message)?;
+        self.connection.execute(
+            "INSERT INTO messages (contact_id, message_id, sealed) VALUES (?1, ?2, ?3)",
+            params![contact_id, id, sealed],
+        )?;
+        Ok(())
+    }
+
+    /// Returns `false` if the message had already been processed.
+    pub fn mark_message_seen(&self, contact_id: i64, id: &MessageId) -> Result<bool> {
+        let inserted = self.connection.execute(
+            "INSERT OR IGNORE INTO seen_messages VALUES (?1, ?2)",
+            params![contact_id, id],
+        )?;
+        Ok(inserted == 1)
+    }
+
+    pub fn is_delivery_seen(&self, contact_id: i64, id: &[u8; 16]) -> Result<bool> {
+        let found = self
+            .connection
+            .query_row(
+                "SELECT 1 FROM seen_deliveries WHERE contact_id = ?1 AND delivery_id = ?2",
+                params![contact_id, id],
+                |_| Ok(()),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+
+    pub fn mark_delivery_seen(&self, contact_id: i64, id: &[u8; 16]) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO seen_deliveries VALUES (?1, ?2)",
+            params![contact_id, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn outbox(&self) -> Result<Vec<([u8; 16], OutboxRecord)>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT delivery_id, sealed FROM outbox ORDER BY position")?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.map(|row| {
+            let (id, sealed): ([u8; 16], Vec<u8>) = row?;
+            let record = open_record(self.master, &context("outbox", &[&id])?, &sealed)?;
+            Ok((id, record))
+        })
+        .collect()
+    }
+
+    pub fn insert_outbox(&self, id: &[u8; 16], record: &OutboxRecord) -> Result<()> {
+        let sealed = seal_record(self.master, &context("outbox", &[id])?, record)?;
+        self.connection.execute(
+            "INSERT INTO outbox (delivery_id, sealed) VALUES (?1, ?2)",
+            params![id, sealed],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_outbox(&self, id: &[u8; 16]) -> Result<()> {
+        self.connection
+            .execute("DELETE FROM outbox WHERE delivery_id = ?1", [id])?;
+        Ok(())
+    }
+
+    fn chat_key(&self, contact_id: i64) -> Result<SealKey> {
+        let wrapped: Vec<u8> = self.connection.query_row(
+            "SELECT chat_key FROM contacts WHERE id = ?1",
+            [contact_id],
+            |row| row.get(0),
+        )?;
+        self.master
+            .unwrap_key(&id_context("chat-key", contact_id)?, &wrapped)
+    }
+}
+
+fn connect(path: &Path) -> Result<Connection> {
+    // Without the "create" flag, a missing file is an error and not a new database.
+    let connection = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    connection.busy_timeout(std::time::Duration::ZERO)?;
+    // Two processes advancing the same sessions would reuse message keys.
+    connection.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
+    connection.pragma_update(None, "journal_mode", "WAL")?;
+    // Sent messages rely on their session state having reached the disk.
+    connection.pragma_update(None, "synchronous", "FULL")?;
+    connection.pragma_update(None, "secure_delete", "ON")?;
+    connection.pragma_update(None, "foreign_keys", "ON")?;
+    connection.pragma_update(None, "temp_store", "MEMORY")?;
+    connection.execute_batch("BEGIN EXCLUSIVE; COMMIT")?;
+    Ok(connection)
+}
+
+fn private_file_options() -> OpenOptions {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options
+}
+
+/// SQLite gives its log file the same permissions as the database.
+#[cfg(unix)]
+fn restrict_permissions(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    Ok(())
+}
+
+/// On Windows the file inherits the permissions of the user's profile folder.
+#[cfg(not(unix))]
+fn restrict_permissions(path: &Path) -> Result<()> {
+    fs::metadata(path)?;
+    Ok(())
+}
+
+fn context(kind: &str, ids: &[&[u8]]) -> Result<Vec<u8>> {
+    Ok(signing::encode(&format!("shsh/v1/local/{kind}"), ids)?)
+}
+
+fn id_context(kind: &str, id: i64) -> Result<Vec<u8>> {
+    context(kind, &[&id.to_be_bytes()])
+}
+
+fn session_context(contact_id: i64, id: i64) -> Result<Vec<u8>> {
+    context("session", &[&contact_id.to_be_bytes(), &id.to_be_bytes()])
+}
+
+fn message_context(contact_id: i64, id: &MessageId) -> Result<Vec<u8>> {
+    context("message", &[&contact_id.to_be_bytes(), id])
+}
+
+fn seal_record(key: &SealKey, context: &[u8], value: &impl Serialize) -> Result<Vec<u8>> {
+    let bytes = Zeroizing::new(postcard::to_allocvec(value).map_err(|_| Error::Encryption)?);
+    key.seal(context, &bytes)
+}
+
+fn open_record<T: DeserializeOwned>(key: &SealKey, context: &[u8], sealed: &[u8]) -> Result<T> {
+    postcard::from_bytes(&key.open(context, sealed)?).map_err(|_| Error::CorruptDatabase)
+}
