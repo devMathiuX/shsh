@@ -59,6 +59,16 @@ jobs:
             tar -czf "$GITHUB_WORKSPACE/dist/shsh-$NAME.tar.gz" shsh LICENSE README.md README.en.md
             tar -czf "$GITHUB_WORKSPACE/dist/shsh-server-$NAME.tar.gz" shsh-server LICENSE
           fi
+      - name: Open what was packed
+        run: |
+          mkdir opened
+          cd opened
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z x "$GITHUB_WORKSPACE/dist/shsh-$NAME.zip"
+          else
+            tar -xzf "$GITHUB_WORKSPACE/dist/shsh-$NAME.tar.gz"
+          fi
+          ./shsh --version
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: ${{ matrix.name }}
