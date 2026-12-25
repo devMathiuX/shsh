@@ -99,3 +99,46 @@ jobs:
             gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
               --verify-tag --generate-notes
           gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" ./*
+
+  # Follows the installation steps of the README with the published files.
+  install:
+    name: install on ${{ matrix.system }}
+    needs: publish
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: Linux, os: ubuntu-latest }
+          - { system: macOS, os: macos-latest }
+          - { system: Windows, os: windows-latest }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Take the commands from the README
+        shell: bash
+        env:
+          SYSTEM: ${{ matrix.system }}
+        run: |
+          awk -v title="### $SYSTEM" '
+            /^##/ { here = ($0 == title) }
+            /^```/ { code = !code; next }
+            here && code' README.md |
+            sed -E 's/(shsh|shsh\.exe)$/\1 --version/' > steps.txt
+          grep -q -- '--version' steps.txt
+          cat steps.txt
+      - name: Run them
+        shell: bash
+        run: |
+          mkdir installed
+          cd installed
+          if [ "$RUNNER_OS" = Windows ]; then
+            # The PowerShell that comes with Windows.
+            cp ../steps.txt steps.ps1
+            powershell -NonInteractive -ExecutionPolicy Bypass -File steps.ps1 | tee output.txt
+          else
+            bash -e ../steps.txt | tee output.txt
+          fi
+          grep -qx "shsh ${GITHUB_REF_NAME#v}" <(tr -d '\r' < output.txt)
