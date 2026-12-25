@@ -1,11 +1,19 @@
 //! One WebSocket connection, from the greeting to the end.
+//!
+//! The first message after the greeting decides what the connection is for, and it can do
+//! nothing else. That way no client can show by accident that two mailboxes, or a mailbox
+//! and an account, are from the same person.
 
-use std::{net::IpAddr, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use axum::extract::ws::{Message, WebSocket};
-use shsh_core::identity::{Purpose, VerifiedIdentity};
+use shsh_core::{
+    identity::{Purpose, VerifiedIdentity},
+    mailbox::{MailboxPurpose, check_mailbox_challenge, hash_permit},
+};
 use shsh_proto::{
     KeyKind, Signature, SignedIdentity, SignedKey,
+    mailbox::{MailboxId, Secret},
     names::Username,
     transport::{
         ClientFrame, ClientMessage, ErrorCode, LOW_KEYS, MAX_ACKS, PROTOCOL_VERSION, ServerFrame,
@@ -14,17 +22,18 @@ use shsh_proto::{
 };
 use tokio::{
     sync::mpsc,
-    time::{Instant, interval, timeout, timeout_at},
+    time::{Instant, interval, sleep_until, timeout},
 };
 
 use crate::{
-    database::{Account, DatabaseError, Enqueued, NewMessage},
-    hub::Event,
+    database::{Account, DatabaseError, Enqueued, NewLetter, Published},
+    hub::{Event, Inbox},
     limits::{Bucket, RetryAfterSecs, Subject},
     server::Shared,
 };
 
-const AUTHENTICATION_TIME: Duration = Duration::from_secs(30);
+/// How long a connection can take to say what it is for.
+const START_LIMIT: Duration = Duration::from_secs(30);
 const CHALLENGE_LIFETIME_MS: u64 = 30_000;
 const PING_PERIOD: Duration = Duration::from_secs(30);
 const IDLE_LIMIT: Duration = Duration::from_secs(90);
@@ -71,24 +80,47 @@ struct Challenge {
     issued_at_ms: u64,
 }
 
+/// What a connection is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Purposed {
+    Account(Username),
+    Reader(MailboxId),
+    Writer(MailboxId),
+    Lookup(Username),
+}
+
 struct Connection {
     socket: WebSocket,
     shared: Arc<Shared>,
-    address: IpAddr,
     frames: Bucket,
     challenge: Option<Challenge>,
+    purpose: Option<Purposed>,
+    /// The account that proved who it is.
+    account: Option<(Account, VerifiedIdentity)>,
+    reading: Option<Reading>,
 }
 
-struct Session {
-    account: Account,
-    identity: VerifiedIdentity,
-    /// Messages delivered here that the client has not acknowledged.
+/// An inbox whose owner proved that it is theirs.
+struct Reading {
+    inbox: Inbox,
+    id: u64,
+    events: mpsc::Receiver<Event>,
+    /// What was delivered here and the client has not acknowledged.
     in_flight: Vec<u64>,
-    /// The last message of the queue that was delivered here.
+    /// The last thing of the inbox that was delivered here.
     position: i64,
 }
 
-pub async fn serve(socket: WebSocket, shared: Arc<Shared>, address: IpAddr) {
+impl Reading {
+    async fn next_event(reading: &mut Option<Self>) -> Option<Event> {
+        match reading {
+            Some(reading) => reading.events.recv().await,
+            None => std::future::pending().await,
+        }
+    }
+}
+
+pub async fn serve(socket: WebSocket, shared: Arc<Shared>) {
     let frames = Bucket::new(
         shared.config.limits.frames_per_connection,
         shared.clock.now_ms(),
@@ -96,111 +128,260 @@ pub async fn serve(socket: WebSocket, shared: Arc<Shared>, address: IpAddr) {
     let mut connection = Connection {
         socket,
         shared: Arc::clone(&shared),
-        address,
         frames,
         challenge: None,
+        purpose: None,
+        account: None,
+        reading: None,
     };
-
-    let deadline = Instant::now() + AUTHENTICATION_TIME;
-    let Ok(Ok(mut session)) = timeout_at(deadline, connection.authenticate()).await else {
-        return;
-    };
-    let username = session.account.identity.username.clone();
-    let (id, events) = shared.hub.connect(&username);
-    // Every way out of the session is an error, because only a closed socket ends it.
-    let Err(Closed) = connection.run(&mut session, events).await;
-    shared.hub.disconnect(&username, id);
+    // Every way out is an error, because only a closed socket ends it.
+    let Err(Closed) = connection.run().await;
+    if let Some(reading) = connection.reading {
+        shared.hub.disconnect(&reading.inbox, reading.id);
+    }
 }
 
 impl Connection {
-    async fn authenticate(&mut self) -> Result<Session, Closed> {
-        let hello = self.receive().await?;
+    async fn run(&mut self) -> Result<std::convert::Infallible, Closed> {
+        let deadline = Instant::now() + START_LIMIT;
+        let mut greeted = false;
+        let mut ping = interval(PING_PERIOD);
+        let mut last_seen = Instant::now();
+        loop {
+            self.deliver().await?;
+            let started = match self.purpose {
+                Some(Purposed::Account(_) | Purposed::Reader(_)) => self.reading.is_some(),
+                Some(_) => true,
+                None => false,
+            };
+            tokio::select! {
+                event = Reading::next_event(&mut self.reading) => match event {
+                    Some(Event::Mail) => {}
+                    Some(Event::KeysLow(one_time_keys)) => {
+                        self.send(None, ServerMessage::KeysLow { one_time_keys }).await?;
+                    }
+                    None => return self.fail(None, ErrorCode::SessionReplaced).await,
+                },
+                message = self.socket.recv() => {
+                    last_seen = Instant::now();
+                    if let Some(frame) = self.read(message).await? {
+                        if greeted {
+                            self.handle(frame).await?;
+                        } else {
+                            self.greet(frame).await?;
+                            greeted = true;
+                        }
+                    }
+                }
+                _ = ping.tick() => {
+                    if last_seen.elapsed() > IDLE_LIMIT {
+                        return self.close().await;
+                    }
+                    self.send_raw(Message::Ping(Vec::new().into())).await?;
+                }
+                () = sleep_until(deadline), if !started => return self.close().await,
+            }
+        }
+    }
+
+    async fn greet(&mut self, hello: ClientFrame) -> Result<(), Closed> {
+        let request = Some(hello.request_id);
         let ClientMessage::ClientHello {
             min_version,
             max_version,
         } = hello.message
         else {
-            return self
-                .fail(Some(hello.request_id), ErrorCode::Malformed)
-                .await;
-        };
-        if !(min_version..=max_version).contains(&PROTOCOL_VERSION) {
-            return self
-                .fail(Some(hello.request_id), ErrorCode::UnsupportedVersion)
-                .await;
-        }
-        let Ok(challenge) = self.new_challenge() else {
-            return self.fail(Some(hello.request_id), ErrorCode::Internal).await;
+            return self.fail(request, ErrorCode::Malformed).await;
         };
         let version = PROTOCOL_VERSION;
-        self.send(
-            Some(hello.request_id),
-            ServerMessage::ServerHello { version, challenge },
-        )
-        .await?;
+        if !(min_version..=max_version).contains(&version) {
+            return self.fail(request, ErrorCode::UnsupportedVersion).await;
+        }
+        let Ok(challenge) = self.new_challenge() else {
+            return self.fail(request, ErrorCode::Internal).await;
+        };
+        self.send(request, ServerMessage::ServerHello { version, challenge })
+            .await
+    }
 
-        loop {
-            let frame = self.receive().await?;
-            let request = Some(frame.request_id);
-            let result = match frame.message {
-                ClientMessage::RequestChallenge => match self.new_challenge() {
-                    Ok(challenge) => {
-                        self.send(request, ServerMessage::Challenge { challenge })
-                            .await?;
-                        continue;
-                    }
-                    Err(refusal) => Err(refusal),
-                },
-                ClientMessage::Register {
-                    identity,
-                    challenge_signature,
-                } => self.register(&identity, &challenge_signature).await,
-                ClientMessage::Login {
-                    username,
-                    challenge_signature,
-                } => self.log_in(username, &challenge_signature).await,
-                _ => Err(ErrorCode::Malformed.into()),
-            };
-
-            match result {
-                Ok((session, one_time_keys)) => {
-                    let server_time_ms = self.shared.clock.now_ms();
-                    self.send(
-                        request,
-                        ServerMessage::Authenticated {
-                            server_time_ms,
-                            one_time_keys,
-                        },
-                    )
-                    .await?;
-                    return Ok(session);
-                }
-                Err(refusal) => {
-                    let ends = matches!(
-                        refusal.code,
-                        ErrorCode::Malformed | ErrorCode::AuthFailed | ErrorCode::ChallengeExpired
-                    );
-                    self.refuse(request, refusal).await?;
-                    if ends {
-                        return self.close().await;
-                    }
-                }
+    async fn handle(&mut self, frame: ClientFrame) -> Result<(), Closed> {
+        let request = Some(frame.request_id);
+        match self.fulfill(frame.message).await {
+            Ok(answer @ (ServerMessage::AccountRemoved | ServerMessage::MailboxRemoved)) => {
+                self.send(request, answer).await?;
+                self.close().await
+            }
+            Ok(answer) => self.send(request, answer).await,
+            Err(refusal) => {
+                let ends = matches!(
+                    refusal.code,
+                    ErrorCode::Malformed | ErrorCode::AuthFailed | ErrorCode::ChallengeExpired
+                );
+                self.refuse(request, refusal).await?;
+                if ends { self.close().await } else { Ok(()) }
             }
         }
     }
 
+    /// Notes what the connection is for, or makes sure that it is still for that.
+    fn is_for(&mut self, purpose: Purposed) -> Result<(), Refusal> {
+        if *self.purpose.get_or_insert_with(|| purpose.clone()) == purpose {
+            Ok(())
+        } else {
+            Err(ErrorCode::Malformed.into())
+        }
+    }
+
+    async fn fulfill(&mut self, message: ClientMessage) -> Result<ServerMessage, Refusal> {
+        match message {
+            ClientMessage::ClientHello { .. } => Err(ErrorCode::Malformed.into()),
+            ClientMessage::RequestChallenge => Ok(ServerMessage::Challenge {
+                challenge: self.new_challenge()?,
+            }),
+
+            ClientMessage::Register {
+                identity,
+                challenge_signature,
+            } => self.register(identity, &challenge_signature).await,
+            ClientMessage::Login {
+                username,
+                challenge_signature,
+            } => self.log_in(username, &challenge_signature).await,
+            ClientMessage::PublishKeys {
+                one_time,
+                fallback,
+                sealing,
+            } => {
+                let (account, identity) = self.account.as_ref().ok_or(ErrorCode::Malformed)?;
+                check_keys(identity, &one_time, KeyKind::OneTime)?;
+                check_keys(identity, fallback.as_slice(), KeyKind::Fallback)?;
+                if let Some(key) = &sealing {
+                    identity
+                        .verify_sealing_key(key)
+                        .map_err(|_| ErrorCode::InvalidKey)?;
+                }
+                let id = account.id;
+                let publish = move |database: &mut crate::database::Database| {
+                    database.publish_keys(id, &one_time, fallback.as_ref(), sealing.as_ref())
+                };
+                let one_time_keys = self
+                    .shared
+                    .with_database(publish)
+                    .await?
+                    .ok_or(ErrorCode::RateLimited)?;
+                Ok(ServerMessage::KeysPublished { one_time_keys })
+            }
+            ClientMessage::DeleteAccount {
+                challenge_signature,
+            } => {
+                let account = self.account.as_ref().ok_or(ErrorCode::Malformed)?;
+                let account = account.0.clone();
+                let purpose = Purpose::DeleteAccount;
+                self.check_identity(&account.identity, purpose, &challenge_signature)?;
+                self.shared
+                    .with_database(move |database| database.delete_account(&account))
+                    .await?;
+                Ok(ServerMessage::AccountRemoved)
+            }
+
+            ClientMessage::GetIdentity { username } => {
+                self.is_for(Purposed::Lookup(username.clone()))?;
+                let Published { identity, sealing } = self.look_up(&username).await?;
+                Ok(ServerMessage::Identity { identity, sealing })
+            }
+            ClientMessage::ClaimKey { username } => {
+                self.is_for(Purposed::Lookup(username.clone()))?;
+                self.look_up(&username).await?;
+                self.claim_key(username).await
+            }
+            ClientMessage::SendRequest {
+                username,
+                delivery_id,
+                sealed,
+            } => {
+                self.is_for(Purposed::Lookup(username.clone()))?;
+                self.leave_request(username, delivery_id, sealed).await
+            }
+
+            ClientMessage::CreateMailbox {
+                mailbox,
+                read_key,
+                permit_hash,
+                challenge_signature,
+            } => {
+                self.is_for(Purposed::Reader(mailbox))?;
+                let purpose = MailboxPurpose::Create {
+                    permit_hash: &permit_hash,
+                };
+                self.check_mailbox(&mailbox, &read_key, purpose, &challenge_signature)?;
+                self.create_mailbox(mailbox, read_key, permit_hash).await?;
+                self.read_mailbox(mailbox).await
+            }
+            ClientMessage::OpenMailbox {
+                mailbox,
+                challenge_signature,
+            } => {
+                self.is_for(Purposed::Reader(mailbox))?;
+                let read_key = self.read_key(mailbox).await?;
+                let purpose = MailboxPurpose::Open;
+                self.check_mailbox(&mailbox, &read_key, purpose, &challenge_signature)?;
+                self.read_mailbox(mailbox).await
+            }
+            ClientMessage::DeleteMailbox {
+                mailbox,
+                challenge_signature,
+            } => {
+                self.is_for(Purposed::Reader(mailbox))?;
+                let read_key = self.read_key(mailbox).await?;
+                let purpose = MailboxPurpose::Delete;
+                self.check_mailbox(&mailbox, &read_key, purpose, &challenge_signature)?;
+                self.shared
+                    .with_database(move |database| database.delete_mailbox(&mailbox))
+                    .await?;
+                Ok(ServerMessage::MailboxRemoved)
+            }
+            ClientMessage::Write {
+                mailbox,
+                permit,
+                delivery_id,
+                persistent,
+                sealed,
+            } => {
+                self.is_for(Purposed::Writer(mailbox))?;
+                let letter = NewLetter {
+                    mailbox,
+                    delivery_id,
+                    persistent,
+                    sealed,
+                };
+                self.write(letter, &permit).await
+            }
+
+            ClientMessage::Ack { queue_ids } => {
+                let reading = self.reading.as_mut().ok_or(ErrorCode::Malformed)?;
+                reading.in_flight.retain(|id| !queue_ids.contains(id));
+                let inbox = reading.inbox.clone();
+                self.shared
+                    .with_database(move |database| database.acknowledge(&inbox, &queue_ids))
+                    .await?;
+                Ok(ServerMessage::Acked)
+            }
+        }
+    }
+
+    // Accounts.
+
     async fn register(
         &mut self,
-        identity: &SignedIdentity,
+        identity: SignedIdentity,
         signature: &Signature,
-    ) -> Result<(Session, u32), Refusal> {
-        let verified = self.check_identity(identity, Purpose::Register, signature)?;
-        self.shared.limiter.take(
-            Subject::Registrations(self.address),
-            self.shared.config.limits.registrations_per_ip,
-            self.shared.clock.now_ms(),
-        )?;
-        let identity = identity.clone();
+    ) -> Result<ServerMessage, Refusal> {
+        self.is_for(Purposed::Account(identity.username.clone()))?;
+        if self.account.is_some() {
+            return Err(ErrorCode::Malformed.into());
+        }
+        let verified = self.check_identity(&identity, Purpose::Register, signature)?;
+        self.take(Subject::NewAccounts, self.shared.config.limits.new_accounts)?;
         let account = self
             .shared
             .with_database(move |database| database.register(&identity))
@@ -213,7 +394,11 @@ impl Connection {
         &mut self,
         username: Username,
         signature: &Signature,
-    ) -> Result<(Session, u32), Refusal> {
+    ) -> Result<ServerMessage, Refusal> {
+        self.is_for(Purposed::Account(username.clone()))?;
+        if self.account.is_some() {
+            return Err(ErrorCode::Malformed.into());
+        }
         let account = self
             .shared
             .with_database(move |database| database.account(&username))
@@ -230,19 +415,18 @@ impl Connection {
         &mut self,
         account: Account,
         identity: VerifiedIdentity,
-    ) -> Result<(Session, u32), Refusal> {
+    ) -> Result<ServerMessage, Refusal> {
         let id = account.id;
         let one_time_keys = self
             .shared
             .with_database(move |database| database.one_time_key_count(id))
             .await?;
-        let session = Session {
-            account,
-            identity,
-            in_flight: Vec::new(),
-            position: 0,
-        };
-        Ok((session, one_time_keys))
+        self.start_reading(Inbox::Requests(account.identity.username.clone()));
+        self.account = Some((account, identity));
+        Ok(ServerMessage::Authenticated {
+            server_time_ms: self.shared.clock.now_ms(),
+            one_time_keys,
+        })
     }
 
     /// Uses up the challenge, whatever the result.
@@ -252,19 +436,11 @@ impl Connection {
         purpose: Purpose,
         signature: &Signature,
     ) -> Result<VerifiedIdentity, Refusal> {
-        let challenge = self.challenge.take().ok_or(ErrorCode::ChallengeExpired)?;
-        let age = self
-            .shared
-            .clock
-            .now_ms()
-            .saturating_sub(challenge.issued_at_ms);
-        if age > CHALLENGE_LIFETIME_MS {
-            return Err(ErrorCode::ChallengeExpired.into());
-        }
+        let challenge = self.take_challenge()?;
         let verified = VerifiedIdentity::check(identity, &self.shared.config.server_name)
             .map_err(|_| ErrorCode::AuthFailed)?;
         verified
-            .check_challenge(purpose, &challenge.bytes, signature)
+            .check_challenge(purpose, &challenge, signature)
             .map_err(|_| ErrorCode::AuthFailed)?;
         Ok(verified)
     }
@@ -279,48 +455,200 @@ impl Connection {
         Ok(bytes)
     }
 
-    async fn run(
+    fn take_challenge(&mut self) -> Result<[u8; 32], Refusal> {
+        let challenge = self.challenge.take().ok_or(ErrorCode::ChallengeExpired)?;
+        let now_ms = self.shared.clock.now_ms();
+        if now_ms.saturating_sub(challenge.issued_at_ms) > CHALLENGE_LIFETIME_MS {
+            return Err(ErrorCode::ChallengeExpired.into());
+        }
+        Ok(challenge.bytes)
+    }
+
+    // What anyone can ask about an account.
+
+    async fn look_up(&mut self, username: &Username) -> Result<Published, Refusal> {
+        let target = username.clone();
+        let published = self
+            .shared
+            .with_database(move |database| database.published(&target))
+            .await?
+            .ok_or(ErrorCode::UnknownUser)?;
+        // Only names that exist are counted, so that made up ones do not use up memory.
+        let rate = self.shared.config.limits.lookups_per_account;
+        self.take(Subject::Lookups(username.clone()), rate)?;
+        Ok(published)
+    }
+
+    async fn claim_key(&mut self, username: Username) -> Result<ServerMessage, Refusal> {
+        // Past this limit the fallback key is used, so nobody can drain the rest.
+        let rate = self.shared.config.limits.one_time_keys_per_account;
+        let allow_one_time = self
+            .take(Subject::OneTimeKeys(username.clone()), rate)
+            .is_ok();
+        let target = username.clone();
+        let claimed = self
+            .shared
+            .with_database(move |database| database.claim_key(&target, allow_one_time))
+            .await?
+            .ok_or(ErrorCode::UnknownUser)?;
+        if claimed.remaining < LOW_KEYS {
+            self.shared.hub.notify(
+                &Inbox::Requests(username),
+                Event::KeysLow(claimed.remaining),
+            );
+        }
+        Ok(ServerMessage::ClaimedKey {
+            identity: claimed.published.identity,
+            key: claimed.key,
+            sealing: claimed.published.sealing,
+        })
+    }
+
+    async fn leave_request(
         &mut self,
-        session: &mut Session,
-        mut events: mpsc::Receiver<Event>,
-    ) -> Result<std::convert::Infallible, Closed> {
-        let mut ping = interval(PING_PERIOD);
-        let mut last_seen = Instant::now();
-        loop {
-            self.deliver(session).await?;
-            tokio::select! {
-                event = events.recv() => match event {
-                    Some(Event::Mail) => {}
-                    Some(Event::KeysLow(one_time_keys)) => {
-                        self.send(None, ServerMessage::KeysLow { one_time_keys }).await?;
-                    }
-                    None => return self.fail(None, ErrorCode::SessionReplaced).await,
-                },
-                message = self.socket.recv() => {
-                    last_seen = Instant::now();
-                    if let Some(frame) = self.read(message).await? {
-                        self.handle(session, frame).await?;
-                    }
-                }
-                _ = ping.tick() => {
-                    if last_seen.elapsed() > IDLE_LIMIT {
-                        return self.close().await;
-                    }
-                    self.send_raw(Message::Ping(Vec::new().into())).await?;
-                }
-            }
+        username: Username,
+        delivery_id: [u8; 16],
+        sealed: Vec<u8>,
+    ) -> Result<ServerMessage, Refusal> {
+        self.look_up(&username).await?;
+        let rate = self.shared.config.limits.requests_per_account;
+        self.take(Subject::Requests(username.clone()), rate)?;
+        let limits = self.shared.config.limits.clone();
+        let now_ms = self.shared.clock.now_ms();
+        let target = username.clone();
+        let result = self
+            .shared
+            .with_database(move |database| {
+                database.enqueue_request(&target, &delivery_id, &sealed, &limits, now_ms)
+            })
+            .await?;
+        if result == Enqueued::Unknown {
+            return Err(ErrorCode::UnknownUser.into());
+        }
+        self.stored(result, &Inbox::Requests(username))
+    }
+
+    // Mailboxes.
+
+    /// Uses up the challenge, whatever the result.
+    fn check_mailbox(
+        &mut self,
+        mailbox: &MailboxId,
+        read_key: &[u8; 32],
+        purpose: MailboxPurpose<'_>,
+        signature: &Signature,
+    ) -> Result<(), Refusal> {
+        let challenge = self.take_challenge()?;
+        let server = &self.shared.config.server_name;
+        check_mailbox_challenge(server, mailbox, read_key, purpose, &challenge, signature)
+            .map_err(|_| ErrorCode::AuthFailed.into())
+    }
+
+    async fn read_key(&mut self, mailbox: MailboxId) -> Result<[u8; 32], Refusal> {
+        let read_key = self
+            .shared
+            .with_database(move |database| database.read_key(&mailbox))
+            .await?;
+        Ok(read_key.ok_or(ErrorCode::UnknownMailbox)?)
+    }
+
+    async fn create_mailbox(
+        &mut self,
+        mailbox: MailboxId,
+        read_key: [u8; 32],
+        permit_hash: [u8; 32],
+    ) -> Result<(), Refusal> {
+        let now_ms = self.shared.clock.now_ms();
+        self.take(
+            Subject::NewMailboxes,
+            self.shared.config.limits.new_mailboxes,
+        )?;
+        let created = self
+            .shared
+            .with_database(move |database| {
+                database.create_mailbox(&mailbox, &read_key, &permit_hash, now_ms)
+            })
+            .await?;
+        if created {
+            Ok(())
+        } else {
+            Err(ErrorCode::AuthFailed.into())
         }
     }
 
-    /// Sends pending messages until there are none or too many wait for an answer.
-    async fn deliver(&mut self, session: &mut Session) -> Result<(), Closed> {
-        while session.in_flight.len() < MAX_IN_FLIGHT {
-            let (id, position) = (session.account.id, session.position);
-            let room = MAX_IN_FLIGHT - session.in_flight.len();
+    async fn read_mailbox(&mut self, mailbox: MailboxId) -> Result<ServerMessage, Refusal> {
+        let now_ms = self.shared.clock.now_ms();
+        self.shared
+            .with_database(move |database| database.note_opened(&mailbox, now_ms))
+            .await?;
+        self.start_reading(Inbox::Mailbox(mailbox));
+        Ok(ServerMessage::MailboxOpened)
+    }
+
+    async fn write(
+        &mut self,
+        letter: NewLetter,
+        permit: &Secret,
+    ) -> Result<ServerMessage, Refusal> {
+        let mailbox = letter.mailbox;
+        let expected = self
+            .shared
+            .with_database(move |database| database.permit_hash(&mailbox))
+            .await?
+            .ok_or(ErrorCode::UnknownMailbox)?;
+        // Comparing the hashes takes a time that says nothing about the permit.
+        if hash_permit(permit) != expected {
+            return Err(ErrorCode::AuthFailed.into());
+        }
+        let limits = self.shared.config.limits.clone();
+        self.take(Subject::Writes(mailbox), limits.writes_per_mailbox)?;
+        let now_ms = self.shared.clock.now_ms();
+        let result = self
+            .shared
+            .with_database(move |database| database.enqueue(&letter, &limits, now_ms))
+            .await?;
+        if result == Enqueued::Unknown {
+            return Err(ErrorCode::UnknownMailbox.into());
+        }
+        self.stored(result, &Inbox::Mailbox(mailbox))
+    }
+
+    // What waits to be collected.
+
+    fn stored(&self, result: Enqueued, inbox: &Inbox) -> Result<ServerMessage, Refusal> {
+        match result {
+            Enqueued::Stored => {
+                self.shared.hub.notify(inbox, Event::Mail);
+                Ok(ServerMessage::Accepted)
+            }
+            Enqueued::QueueFull => Err(ErrorCode::QueueFull.into()),
+            Enqueued::PersistentQuota => Err(ErrorCode::PersistentQuota.into()),
+            Enqueued::Unknown => Err(ErrorCode::Internal.into()),
+        }
+    }
+
+    fn start_reading(&mut self, inbox: Inbox) {
+        let (id, events) = self.shared.hub.connect(&inbox);
+        self.reading = Some(Reading {
+            inbox,
+            id,
+            events,
+            in_flight: Vec::new(),
+            position: 0,
+        });
+    }
+
+    /// Sends what is pending until there is nothing left or too much waits for an answer.
+    async fn deliver(&mut self) -> Result<(), Closed> {
+        while let Some(reading) = &self.reading
+            && reading.in_flight.len() < MAX_IN_FLIGHT
+        {
+            let (inbox, position) = (reading.inbox.clone(), reading.position);
+            let room = MAX_IN_FLIGHT - reading.in_flight.len();
             let now_ms = self.shared.clock.now_ms();
             let pending = self
                 .shared
-                .with_database(move |database| database.pending(id, position, room, now_ms))
+                .with_database(move |database| database.pending(&inbox, position, room, now_ms))
                 .await;
             let pending = match pending {
                 Ok(pending) => pending,
@@ -333,16 +661,16 @@ impl Connection {
                 break;
             }
             for message in pending {
-                session.position = message.position;
-                session.in_flight.push(message.queue_id);
+                if let Some(reading) = &mut self.reading {
+                    reading.position = message.position;
+                    reading.in_flight.push(message.queue_id);
+                }
                 self.send(
                     None,
                     ServerMessage::Deliver {
                         queue_id: message.queue_id,
                         delivery_id: message.delivery_id,
-                        sender: message.sender,
-                        olm_type: message.olm_type,
-                        ciphertext: message.ciphertext,
+                        sealed: message.sealed,
                     },
                 )
                 .await?;
@@ -351,156 +679,11 @@ impl Connection {
         Ok(())
     }
 
-    async fn handle(&mut self, session: &mut Session, frame: ClientFrame) -> Result<(), Closed> {
-        let request = Some(frame.request_id);
-        match self.fulfill(session, frame.message).await {
-            Ok(ServerMessage::AccountRemoved) => {
-                self.send(request, ServerMessage::AccountRemoved).await?;
-                self.close().await
-            }
-            Ok(answer) => self.send(request, answer).await,
-            Err(refusal) => {
-                let ends = refusal.code == ErrorCode::Malformed;
-                self.refuse(request, refusal).await?;
-                if ends { self.close().await } else { Ok(()) }
-            }
-        }
-    }
+    // The socket.
 
-    async fn fulfill(
-        &mut self,
-        session: &mut Session,
-        message: ClientMessage,
-    ) -> Result<ServerMessage, Refusal> {
-        let me = session.account.identity.username.clone();
-        let account_id = session.account.id;
-        let shared = Arc::clone(&self.shared);
-        let limits = &shared.config.limits;
-        let now_ms = shared.clock.now_ms();
-
-        match message {
-            ClientMessage::ClientHello { .. }
-            | ClientMessage::Register { .. }
-            | ClientMessage::Login { .. } => Err(ErrorCode::Malformed.into()),
-
-            ClientMessage::PublishKeys { one_time, fallback } => {
-                check_keys(&session.identity, &one_time, KeyKind::OneTime)?;
-                check_keys(&session.identity, fallback.as_slice(), KeyKind::Fallback)?;
-                let one_time_keys = shared
-                    .with_database(move |database| {
-                        database.publish_keys(account_id, &one_time, fallback.as_ref())
-                    })
-                    .await?
-                    .ok_or(ErrorCode::RateLimited)?;
-                Ok(ServerMessage::KeysPublished { one_time_keys })
-            }
-
-            ClientMessage::GetIdentity { username } => {
-                let rate = limits.identities_per_account;
-                shared.limiter.take(Subject::Identities(me), rate, now_ms)?;
-                let account = shared
-                    .with_database(move |database| database.account(&username))
-                    .await?
-                    .ok_or(ErrorCode::UnknownUser)?;
-                Ok(ServerMessage::Identity(account.identity))
-            }
-
-            ClientMessage::ClaimKey { username } => {
-                let rate = limits.claims_per_account;
-                shared.limiter.take(Subject::Claims(me), rate, now_ms)?;
-                // Past this limit the fallback key is used, so nobody can drain the rest.
-                let subject = Subject::ClaimsOf(username.clone());
-                let allow_one_time = shared
-                    .limiter
-                    .take(subject, limits.claims_per_target, now_ms)
-                    .is_ok();
-                let target = username.clone();
-                let claimed = shared
-                    .with_database(move |database| database.claim_key(&target, allow_one_time))
-                    .await?
-                    .ok_or(ErrorCode::UnknownUser)?;
-                if claimed.remaining < LOW_KEYS {
-                    shared
-                        .hub
-                        .notify(&username, Event::KeysLow(claimed.remaining));
-                }
-                Ok(ServerMessage::ClaimedKey {
-                    identity: claimed.identity,
-                    key: claimed.key,
-                })
-            }
-
-            ClientMessage::Send {
-                delivery_id,
-                recipient,
-                persistent,
-                olm_type,
-                ciphertext,
-            } => {
-                let rate = limits.messages_per_account;
-                shared
-                    .limiter
-                    .take(Subject::Messages(me.clone()), rate, now_ms)?;
-                let message = NewMessage {
-                    delivery_id,
-                    sender: me,
-                    recipient: recipient.clone(),
-                    persistent,
-                    olm_type,
-                    ciphertext,
-                };
-                let limits = limits.clone();
-                let result = shared
-                    .with_database(move |database| database.enqueue(&message, &limits, now_ms))
-                    .await?;
-                match result {
-                    Enqueued::Stored => {
-                        shared.hub.notify(&recipient, Event::Mail);
-                        Ok(ServerMessage::Accepted)
-                    }
-                    Enqueued::UnknownUser => Err(ErrorCode::UnknownUser.into()),
-                    Enqueued::QueueFull => Err(ErrorCode::QueueFull.into()),
-                    Enqueued::PersistentQuota => Err(ErrorCode::PersistentQuota.into()),
-                }
-            }
-
-            ClientMessage::Ack { queue_ids } => {
-                session.in_flight.retain(|id| !queue_ids.contains(id));
-                shared
-                    .with_database(move |database| database.acknowledge(account_id, &queue_ids))
-                    .await?;
-                Ok(ServerMessage::Acked)
-            }
-
-            ClientMessage::RequestChallenge => Ok(ServerMessage::Challenge {
-                challenge: self.new_challenge()?,
-            }),
-
-            ClientMessage::DeleteAccount {
-                challenge_signature,
-            } => {
-                self.check_identity(
-                    &session.account.identity,
-                    Purpose::DeleteAccount,
-                    &challenge_signature,
-                )?;
-                let account = session.account.clone();
-                shared
-                    .with_database(move |database| database.delete_account(&account))
-                    .await?;
-                Ok(ServerMessage::AccountRemoved)
-            }
-        }
-    }
-
-    /// Waits for the next frame, answering what is not one.
-    async fn receive(&mut self) -> Result<ClientFrame, Closed> {
-        loop {
-            let message = self.socket.recv().await;
-            if let Some(frame) = self.read(message).await? {
-                return Ok(frame);
-            }
-        }
+    fn take(&self, subject: Subject, rate: crate::config::Rate) -> Result<(), RetryAfterSecs> {
+        let now_ms = self.shared.clock.now_ms();
+        self.shared.limiter.take(subject, rate, now_ms)
     }
 
     /// Returns `None` if there is nothing to do with the message.

@@ -2,22 +2,22 @@
 
 use std::{
     collections::HashMap,
-    net::IpAddr,
     sync::{Mutex, PoisonError},
 };
 
-use shsh_proto::names::Username;
+use shsh_proto::{mailbox::MailboxId, names::Username};
 
 use crate::config::Rate;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Subject {
-    Connections(IpAddr),
-    Registrations(IpAddr),
-    Messages(Username),
-    Identities(Username),
-    Claims(Username),
-    ClaimsOf(Username),
+    NewConnections,
+    NewAccounts,
+    NewMailboxes,
+    Lookups(Username),
+    OneTimeKeys(Username),
+    Requests(Username),
+    Writes(MailboxId),
 }
 
 /// How long to wait before trying again.
@@ -118,7 +118,7 @@ mod tests {
     #[test]
     fn pruning_forgets_only_idle_subjects() {
         let limiter = Limiter::default();
-        let subject = || Subject::Connections([1, 2, 3, 4].into());
+        let subject = || Subject::Writes([1; 16]);
         limiter.take(subject(), RATE, 0).unwrap();
         limiter.prune(1_000);
         assert_eq!(limiter.0.lock().unwrap().len(), 1);

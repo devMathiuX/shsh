@@ -7,7 +7,7 @@ use std::{env, error::Error, net::SocketAddr, path::PathBuf, process::ExitCode};
 use shsh_server::{
     Server,
     clock::Clock,
-    config::{Config, Limits},
+    config::{Config, Limits, Rate},
 };
 use tokio::net::TcpListener;
 
@@ -33,15 +33,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
             Some(path) => path.into(),
             None => data.join("deleted-usernames.key"),
         },
-        trusted_proxies: env::var("SHSH_TRUSTED_PROXIES")
-            .unwrap_or_default()
-            .split(',')
-            .map(str::trim)
-            .filter(|address| !address.is_empty())
-            .map(str::parse)
-            .collect::<Result<_, _>>()
-            .map_err(|_| "SHSH_TRUSTED_PROXIES must be a list of IP addresses")?,
-        limits: Limits::default(),
+        limits: limits()?,
     };
     let address: SocketAddr = env::var("SHSH_LISTEN")
         .unwrap_or_else(|_| "127.0.0.1:8080".into())
@@ -58,6 +50,30 @@ async fn run() -> Result<(), Box<dyn Error>> {
         () = stop_requested() => println!("stopping"),
     }
     Ok(())
+}
+
+/// The limits that depend on the size of the server.
+fn limits() -> Result<Limits, Box<dyn Error>> {
+    let defaults = Limits::default();
+    let number = |name: &str, default: u32| match env::var(name) {
+        Ok(value) => match value.parse() {
+            Ok(number) if number > 0 => Ok(number),
+            _ => Err(format!("{name} must be a number above 0")),
+        },
+        Err(_) => Ok(default),
+    };
+    Ok(Limits {
+        open_connections: number("SHSH_MAX_CONNECTIONS", defaults.open_connections)?,
+        new_accounts: Rate::per_hour(number(
+            "SHSH_NEW_ACCOUNTS_PER_HOUR",
+            defaults.new_accounts.burst,
+        )?),
+        new_mailboxes: Rate::per_hour(number(
+            "SHSH_NEW_MAILBOXES_PER_HOUR",
+            defaults.new_mailboxes.burst,
+        )?),
+        ..defaults
+    })
 }
 
 async fn stop_requested() {
