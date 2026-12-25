@@ -55,6 +55,10 @@ pub struct App {
     auto_lock: Duration,
 }
 
+/// Whether Tor starts before there is a server to connect to. A development build is often
+/// used with a local server, which does not need it.
+const PREPARES_TOR: bool = !cfg!(debug_assertions);
+
 /// What [`App::next_link_event`] waits for.
 pub enum NetworkEvent {
     Link(Owner, LinkEvent),
@@ -209,7 +213,13 @@ pub(crate) enum Popup {
 
 impl App {
     pub fn new(files: Files, color: bool) -> Self {
-        Self::with_clock(files, color, system_now_ms)
+        let app = Self::with_clock(files, color, system_now_ms);
+        // While the person types the name of a server or a password. Before choosing a
+        // language, nothing is created.
+        if !matches!(&app.screen, Screen::Setup(setup) if setup.step == Step::Language) {
+            app.prepare_tor();
+        }
+        app
     }
 
     pub fn with_clock(files: Files, color: bool, now_ms: impl Fn() -> u64 + 'static) -> Self {
@@ -306,8 +316,15 @@ impl App {
         self.notice = Some(self.texts.get("notice-locked"));
     }
 
+    fn prepare_tor(&self) {
+        if PREPARES_TOR {
+            self.tor.prepare();
+        }
+    }
+
     /// Ends every circuit. The next connection starts Tor again.
     fn close_tor(&mut self) {
+        self.tor.close();
         self.tor = Tor::new(self.files.tor());
     }
 
@@ -427,6 +444,7 @@ impl App {
             Step::Language => {
                 // It can be chosen again later, so a failure does not stop anything.
                 let _ = self.files.save_language(self.texts.language());
+                self.prepare_tor();
                 self.go_to(Step::Server);
                 return;
             }
@@ -510,6 +528,10 @@ impl App {
         let Screen::Unlock(input) = &mut self.screen else {
             return;
         };
+        // After locking, it was closed.
+        if PREPARES_TOR && input.is_empty() {
+            self.tor.prepare();
+        }
         if key.code == KeyCode::Enter {
             self.notice = None;
             self.work = Some(Work::Open(input.as_str().into()));
@@ -770,6 +792,8 @@ impl App {
     /// Destroys everything on this device and goes back to the start.
     fn delete_files(&mut self, notice: &str) {
         self.links.close_all();
+        // Windows does not delete files that are in use.
+        self.tor.close_and_wait();
         self.close_tor();
         let start = Screen::Setup(Setup::new(Step::Language));
         if let Screen::Chats(chats) = std::mem::replace(&mut self.screen, start) {

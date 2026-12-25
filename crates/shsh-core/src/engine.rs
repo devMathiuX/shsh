@@ -194,8 +194,10 @@ struct Connection {
     goal: Goal,
     last_request: u32,
     waiting: HashMap<u32, Waiting>,
-    /// Whether the server let it do what it is for.
+    /// Whether it can be used for what it is for.
     ready: bool,
+    /// Whether the server accepted it.
+    accepted: bool,
     /// Whether it waits for an answer before doing anything else.
     busy: bool,
     last_use_ms: u64,
@@ -276,7 +278,7 @@ impl Engine {
     }
 
     pub fn is_online(&self) -> bool {
-        self.links.values().any(|connection| connection.ready)
+        self.links.values().any(|connection| connection.accepted)
     }
 
     /// The next thing to do with the network.
@@ -311,6 +313,13 @@ impl Engine {
             max_version: PROTOCOL_VERSION,
         };
         self.request(link, hello, Waiting::Hello);
+        // These have nothing to sign, so there is no need to wait for the challenge.
+        if let Some(connection) = self.links.get_mut(&link)
+            && matches!(connection.goal, Goal::Writer(_) | Goal::Lookup(_))
+        {
+            connection.ready = true;
+            connection.last_use_ms = now_ms;
+        }
         self.advance(now_ms)
     }
 
@@ -578,15 +587,21 @@ impl Engine {
 
         let alone = !goals.iter().any(|goal| *goal != Goal::Account);
         let spread = registered && !self.started && !alone && !self.profile.is_leaving()?;
+        goals.retain(|goal| !self.plans.contains_key(goal));
+        let mut waits = Vec::new();
         for goal in goals {
-            if self.plans.contains_key(&goal) {
-                continue;
-            }
             let wait_ms = match goal {
                 _ if !spread => 0,
                 Goal::Account => random_up_to(self.schedule.account_ms),
                 _ => random_up_to(self.schedule.mailboxes_ms),
             };
+            waits.push((goal, wait_ms));
+        }
+        // The first one does not wait. The server does not know when the application was
+        // opened, only how far apart the connections are, and that stays the same.
+        let least_ms = waits.iter().map(|(_, wait_ms)| *wait_ms).min();
+        for (goal, wait_ms) in waits {
+            let wait_ms = wait_ms - least_ms.unwrap_or_default();
             let plan = Plan {
                 open_at_ms: now_ms.saturating_add(wait_ms),
                 spread,
@@ -1489,6 +1504,7 @@ impl Engine {
             return;
         };
         connection.ready = true;
+        connection.accepted = true;
         connection.last_use_ms = now_ms;
         if let Some(plan) = self.plans.get_mut(&connection.goal) {
             plan.backoff.reset();
@@ -1544,6 +1560,7 @@ impl Connection {
             last_request: 0,
             waiting: HashMap::new(),
             ready: false,
+            accepted: false,
             busy: false,
             last_use_ms: now_ms,
             one_time_keys: None,

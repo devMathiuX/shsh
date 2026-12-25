@@ -44,8 +44,10 @@ El primer mensaje después del saludo decide para qué es la conexión. Usarla p
 
 ### Cuándo se abre cada una
 
-- Al desbloquear, los buzones se abren repartidos al azar en 30 segundos, y la cuenta en 2 minutos (*inicial*). Si no hay ningún buzón, la cuenta entra enseguida. Con un servidor local, en una compilación de desarrollo, todo se abre a la vez.
+- Al desbloquear, los buzones se abren repartidos al azar en 30 segundos, y la cuenta en 2 minutos (*inicial*). La primera conexión no espera: a todos los tiempos se les resta el menor, así que la distancia entre ellas es la misma. El servidor solo ve esa distancia, porque no sabe cuándo se abrió la aplicación. Si no hay ningún buzón, la cuenta entra enseguida. Con un servidor local, en una compilación de desarrollo, todo se abre a la vez.
 - Un mensaje que la persona escribe no espera ese reparto.
+- Tor empieza a conectarse mientras se escribe la contraseña o el nombre del servidor, sin esperar a que haya un servidor al que ir.
+- Las conexiones para escribir y para consultar no firman nada, así que mandan su primer pedido junto con `ClientHello`, sin esperar la respuesta.
 - La conexión para escribir a un contacto queda abierta hasta 5 minutos después del último envío (*inicial*).
 
 ### Reconexión
