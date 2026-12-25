@@ -1,6 +1,6 @@
 # Modelo de amenazas de Shsh
 
-Estado: borrador para aprobación. Alcance: versión 1.
+Estado: aprobado el 25 de diciembre de 2026. Alcance: versión 1.
 
 Shsh protege el contenido de los mensajes entre dos personas que compararon su código de verificación, aunque el servidor sea malicioso. No oculta quién habla con quién, y no protege un equipo infectado.
 

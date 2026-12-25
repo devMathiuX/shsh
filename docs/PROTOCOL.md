@@ -1,6 +1,6 @@
 # Protocolo de Shsh
 
-Estado: borrador para aprobación. Versión del protocolo: 1.
+Estado: aprobado el 25 de diciembre de 2026. Versión del protocolo: 1.
 
 El protocolo tiene dos capas. La **capa de transporte** une a cada cliente con el servidor y es visible para ambos. La **capa de contenido** une a los dos clientes y viaja cifrada con Olm; el servidor solo ve bytes.
 
