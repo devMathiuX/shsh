@@ -57,7 +57,6 @@ fn purpose(engine: &mut Engine, link: LinkId, now_ms: u64) -> ClientMessage {
 fn the_first_connections_are_spread_and_each_one_is_for_one_thing() {
     const MAILBOXES: usize = 8;
     let mut engine = ana_with_mailboxes(MAILBOXES);
-    engine.tick(NOW).unwrap();
     let mut starts = HashMap::new();
     let mut account = None;
     for ms in (0..=120_000).step_by(100) {
@@ -74,6 +73,8 @@ fn the_first_connections_are_spread_and_each_one_is_for_one_thing() {
             }
         }
     }
+    // The person does not wait for the first one.
+    assert_eq!(starts.values().copied().chain(account).min(), Some(0));
     assert_eq!(starts.len(), MAILBOXES);
     assert!(account.is_some());
     let first = *starts.values().min().unwrap();
