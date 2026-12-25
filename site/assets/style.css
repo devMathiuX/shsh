@@ -72,6 +72,8 @@ code, kbd { font-family: var(--mono); font-size: 0.86em; }
 .bar a { text-decoration: none; padding: 8px 0; }
 .bar a:hover { text-decoration: underline; }
 .brand { font-weight: 700; font-size: 1.5rem; letter-spacing: -0.03em; margin-right: auto; }
+.status { background: var(--ink); color: #fff; padding-block: 14px; font-size: 1rem; line-height: 1.45; }
+.status .wrap { display: block; }
 .opening {
   display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
   gap: clamp(28px, 3.4vw, 52px); align-items: center;
@@ -158,6 +160,7 @@ section { padding-block: clamp(72px, 10vw, 136px); }
 .tabs button:hover { background: var(--rule); }
 .tabs button[aria-selected="true"] { background: var(--term); color: #fff; }
 .panel { background: var(--term); color: #e6ebfb; border-radius: 0 10px 10px 10px; padding: 22px; }
+.panel:only-of-type { border-radius: 10px; }
 .panel + .panel { margin-top: 16px; }
 .panel p { color: #bcc8ec; font-size: 1rem; margin-bottom: 16px; }
 .panel pre { font: 400 0.86rem/1.75 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }

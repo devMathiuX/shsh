@@ -31,15 +31,16 @@
       <a href="https://github.com/devMathiuX/shsh">Código</a>
       <a href="en/" hreflang="en" lang="en">English</a>
     </header>
+    <p class="status"><span class="wrap"><strong>En desarrollo.</strong> Esta página describe la primera versión, que todavía no se puede descargar. Tor y los buzones aún no están en el código: hoy el programa se conecta directo, y el servidor ve tu dirección IP y quién le escribe a quién. <a href="https://github.com/devMathiuX/shsh/blob/main/docs/PRIVACY_DESIGN.md">Ver el diseño</a></span></p>
     <div class="wrap opening">
       <div class="window">
         <h1>Una charla de a dos, en sobre cerrado.</h1>
-        <p class="lead">Shsh es un chat cifrado de extremo a extremo que funciona por completo en la terminal. El servidor lleva los mensajes, pero no puede leerlos.</p>
+        <p class="lead">Shsh es un chat cifrado de extremo a extremo que funciona por completo en la terminal. El servidor lleva los mensajes, pero no puede leerlos. Todo viaja por Tor, así que tampoco ve tu dirección IP.</p>
         <div class="actions">
-          <a class="button" href="#instalar">Instalar Shsh</a>
+          <a class="button" href="#instalar">Probar Shsh</a>
           <a href="https://github.com/devMathiuX/shsh">Código en GitHub</a>
         </div>
-        <p class="note">Para Linux, macOS y Windows. Gratis y de código abierto. Es un proyecto educativo, <a href="#limites">sin auditoría externa</a>.</p>
+        <p class="note">Para Linux, macOS y Windows. Gratis y de código abierto. Todavía <a href="#limites">sin auditoría externa</a>.</p>
       </div>
       <div class="demo" data-src="assets/demo.es.json">
         <figure>
@@ -89,8 +90,8 @@
     <section>
       <div class="wrap">
         <div class="intro">
-          <h2>El servidor ve el sobre, no la carta.</h2>
-          <p>Cada mensaje se cifra en tu equipo y se abre recién en el de la otra persona. Escribí algo y mirá qué le llega a cada uno.</p>
+          <h2>El servidor recibe un sobre sin nombres.</h2>
+          <p>Cada mensaje se cifra en tu equipo y se abre recién en el de la otra persona. Llega a un buzón numerado, que el servidor no sabe de quién es. Escribí algo y mirá qué le llega a cada uno.</p>
         </div>
         <div class="post">
           <div class="sheet">
@@ -100,8 +101,8 @@
           <div class="envelope tint">
             <span class="who">Lo que ve el servidor</span>
             <dl>
-              <dt>De</dt><dd>ana</dd>
-              <dt>Para</dt><dd>beto</dd>
+              <dt>Buzón</dt><dd>7f3a…</dd>
+              <dt>Llegó por</dt><dd>Tor, sin tu dirección IP</dd>
               <dt>Hora</dt><dd>11:58</dd>
               <dt>Tamaño</dt><dd>siempre el mismo en mensajes cortos</dd>
               <dt>Contenido</dt><dd class="cipher">OLTmUuRNp/I3DZ4mDicTZVCko6bQf1wMMy+LEiQIP9IrkC+JEegYGPjJnV1dmDGVdQTZDpRd4uj1TueBzHX2NthQmQlaowAWWmcDb5tUDWuPC+IRJBecPdn3OBfObhGNJkqtbLbdIQ+vlKzTz5LBkCN8sR9dEIzyWTAmOTizcKG1dp+g8Ug/lakNnfLxMNYPzwS9k/UK5pUU2oxlnOKxDMza6/mQ0Zg4sNfsCz6XgY7LlsTbrb4XIpbVI0pCskxrpObtJOxjaorAoSceWGYnkjiq+E5YBW2PL6jt0JS6l66LFUQu4tthGpG/45RpczqSR9WPo8VQGDADclVf0jXxGCn7OIwi5Ey2N/ASEMNwepA=</dd>
@@ -112,53 +113,26 @@
             <output id="received" for="message" aria-live="off">nos vemos a las ocho</output>
           </div>
         </div>
-        <p class="fine">Es una ilustración: el texto se cifra en esta página y no se envía a ningún lado. En Shsh cifra Olm, el protocolo de doble trinquete, con la biblioteca <code>vodozemac</code>. El servidor guarda cada mensaje hasta que se entrega, o 7 días.</p>
+        <p class="fine">Es una ilustración: el texto se cifra en esta página y no se envía a ningún lado. En Shsh cifra Olm, el protocolo de doble trinquete, con la biblioteca <code>vodozemac</code>. El servidor guarda cada mensaje hasta que se entrega, o 7 días. También ve si es una orden de borrado, y puede intentar <a href="#limites">adivinar por los horarios</a>.</p>
       </div>
     </section>
 
     <section class="install" id="instalar">
       <div class="wrap">
         <div class="intro">
-          <h2>Instalar y mandar el primer mensaje.</h2>
-          <p>Copiá los comandos en tu terminal. Descargan el programa, comprueban que haya llegado entero y lo abren.</p>
+          <h2>Probarlo desde el código.</h2>
+          <p>La primera versión va a venir lista para descargar. Mientras tanto, se puede compilar en Linux, macOS y Windows.</p>
         </div>
         <div class="start">
           <div>
-            <div class="tabs" role="tablist" aria-label="Sistema operativo" hidden>
-              <button role="tab" id="tab-0" aria-controls="os-0" aria-selected="true">Linux</button>
-              <button role="tab" id="tab-1" aria-controls="os-1" aria-selected="false">macOS</button>
-              <button role="tab" id="tab-2" aria-controls="os-2" aria-selected="false">Windows</button>
-            </div>
-            <div class="panel" role="tabpanel" id="os-0" aria-labelledby="tab-0">
-              <p>Para equipos x86-64 con una distribución de 2022 o posterior.</p>
-              <pre>curl -LO https://github.com/devMathiuX/shsh/releases/latest/download/shsh-linux-x86_64.tar.gz
-curl -LO https://github.com/devMathiuX/shsh/releases/latest/download/SHA256SUMS
-sha256sum --check --ignore-missing SHA256SUMS &amp;&amp;
-  tar -xzf shsh-linux-x86_64.tar.gz &amp;&amp;
-  ./shsh</pre>
+            <div class="panel">
+              <p>Hacen falta <a href="https://rustup.rs">Rust</a>, Git y un compilador de C.</p>
+              <pre>git clone https://github.com/devMathiuX/shsh
+cd shsh
+cargo run --release --locked --package shsh-client</pre>
               <button class="copy" type="button" data-done="Copiado" data-failed="Seleccionado: copialo con el teclado" hidden>Copiar comandos</button>
             </div>
-            <div class="panel" role="tabpanel" id="os-1" aria-labelledby="tab-1">
-              <p>Para equipos con chip de Apple. Si el tuyo tiene un procesador Intel, cambiá <code>aarch64</code> por <code>x86_64</code>.</p>
-              <pre>curl -LO https://github.com/devMathiuX/shsh/releases/latest/download/shsh-macos-aarch64.tar.gz
-curl -LO https://github.com/devMathiuX/shsh/releases/latest/download/SHA256SUMS
-shasum -a 256 --check --ignore-missing SHA256SUMS &amp;&amp;
-  tar -xzf shsh-macos-aarch64.tar.gz &amp;&amp;
-  ./shsh</pre>
-              <button class="copy" type="button" data-done="Copiado" data-failed="Seleccionado: copialo con el teclado" hidden>Copiar comandos</button>
-            </div>
-            <div class="panel" role="tabpanel" id="os-2" aria-labelledby="tab-2">
-              <p>En PowerShell, para Windows de 64 bits.</p>
-              <pre>Invoke-WebRequest https://github.com/devMathiuX/shsh/releases/latest/download/shsh-windows-x86_64.zip -OutFile shsh-windows-x86_64.zip
-Invoke-WebRequest https://github.com/devMathiuX/shsh/releases/latest/download/SHA256SUMS -OutFile SHA256SUMS
-$sum = (Select-String ' shsh-windows' SHA256SUMS).Line.Split(' ')[0]
-if ((Get-FileHash shsh-windows-x86_64.zip).Hash -eq $sum) {
-  Expand-Archive shsh-windows-x86_64.zip -DestinationPath .
-  .\shsh.exe
-} else { 'La suma no coincide. No abras el programa y descargalo de nuevo.' }</pre>
-              <button class="copy" type="button" data-done="Copiado" data-failed="Seleccionado: copialo con el teclado" hidden>Copiar comandos</button>
-            </div>
-            <p class="after">Los programas no están firmados. Si los bajás con el navegador, tu sistema puede mostrar una advertencia. También están en la <a href="https://github.com/devMathiuX/shsh/releases/latest">página de versiones</a>.</p>
+            <p class="after">Esta versión todavía no usa Tor. Para probar sin un servidor propio, seguí los pasos del <a href="https://github.com/devMathiuX/shsh#compilar-desde-el-código">README</a>.</p>
           </div>
           <div>
             <h3>Después, dentro de Shsh</h3>
@@ -211,8 +185,9 @@ if ((Get-FileHash shsh-windows-x86_64.zip).Hash -eq $sum) {
       <div class="wrap">
         <h2>Antes de usarlo, tené en cuenta esto.</h2>
         <ul>
-          <li><h3>Nadie externo lo auditó.</h3><p>Es un proyecto educativo. No es apto para comunicaciones de alto riesgo.</p></li>
-          <li><h3>El servidor ve quién habla con quién.</h3><p>No lee los mensajes, pero sí ve direcciones IP, usuarios y horarios.</p></li>
+          <li><h3>Nadie externo lo auditó.</h3><p>No es apto para comunicaciones de alto riesgo.</p></li>
+          <li><h3>El servidor puede adivinar quién habla con quién.</h3><p>No se le informa, pero ve qué cuentas existen, cuándo inician sesión, qué cuenta recibió una solicitud de contacto y cuándo se usa cada buzón. Con pocos usuarios, los horarios pueden alcanzar para deducirlo.</p></li>
+          <li><h3>Tu proveedor de internet ve que usás Tor.</h3><p>No ve a qué servidor de Shsh te conectás. En una red que bloquea Tor, Shsh no funciona.</p></li>
           <li><h3>El borrado remoto no está garantizado.</h3><p>Un programa modificado puede ignorarlo, y no alcanza a capturas, copias ni backups.</p></li>
           <li><h3>Un equipo infectado puede leer todo.</h3><p>El cifrado protege el camino y los archivos guardados, no una computadora ya comprometida.</p></li>
           <li><h3>Sin la contraseña no hay vuelta atrás.</h3><p>No hay recuperación, copias de respaldo ni varios dispositivos por cuenta.</p></li>

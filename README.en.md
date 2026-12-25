@@ -1,8 +1,13 @@
 # Shsh
 
+> [!IMPORTANT]
+> **Shsh is in development and there is no version to download yet.** This text describes the first one, which will connect over Tor and use anonymous mailboxes.
+>
+> That **is not in the code yet**. If you build it today, it connects directly: the server sees your IP address and which account writes to which. Messages are already end-to-end encrypted. The plan is in the [privacy design](docs/PRIVACY_DESIGN.md) (in Spanish).
+
 **A chat for two, in a sealed envelope.**
 
-Shsh is a chat for two people with end-to-end encryption that runs entirely in the terminal. The server carries the messages, but it cannot read them. For Linux, macOS and Windows.
+Shsh is a chat for two people with end-to-end encryption that runs entirely in the terminal. The server carries the messages, but it cannot read them. Everything travels over Tor, so it does not see your IP address either. For Linux, macOS and Windows.
 
 [Website](https://devmathiux.github.io/shsh/en/) · [Install](#install) · [First message](#send-your-first-message) · [Commands](#commands) · [Limits](#security-limits) · [Leer en español](README.md)
 
@@ -11,8 +16,9 @@ Shsh is a chat for two people with end-to-end encryption that runs entirely in t
 > [!WARNING]
 > **Before you use it, keep in mind that:**
 >
-> - It is an educational project without an external audit. **It is not suitable for high-risk communications.**
-> - The server cannot read messages, but it can see IP addresses, usernames, times and who talks to whom.
+> - It has not had an external security audit. **It is not suitable for high-risk communications.**
+> - The server cannot read messages and is not given the names of the people talking, but it can try to guess them from the timing. With few users that is easier.
+> - Your internet provider sees that you use Tor. On a network that blocks Tor, Shsh does not work.
 > - Deletion on the other person's device is not guaranteed.
 > - An infected device can read everything.
 > - Without the password there is no way to recover your data.
@@ -20,6 +26,7 @@ Shsh is a chat for two people with end-to-end encryption that runs entirely in t
 ## What you can do
 
 - **Write to someone who is offline.** The encrypted message waits on the server for up to 7 days.
+- **Connect over Tor without installing anything else.** It is inside the program and always on.
 - **Delete for both** a message, a chat or everything, or have messages expire by themselves.
 - **Chat without saving anything to disk**, with the temporary mode.
 - **Check who you are talking to**, by comparing a 60-digit code.
@@ -29,9 +36,12 @@ Shsh is a chat for two people with end-to-end encryption that runs entirely in t
 ## What you need
 
 - A terminal. On Windows, use *Terminal* or *PowerShell*.
+- A network that allows Tor.
 - The name of a Shsh server, such as `chat.example.com`. The person who runs it gives it to you. Both people have to use the same one. If you do not have one, you can [run your own](docs/DEPLOY.md) (guide in Spanish).
 
 ## Install
+
+> These commands will work once the first version is published. Until then, you can [build it from source](#build-from-source).
 
 The programs are on the [releases](https://github.com/devMathiuX/shsh/releases/latest) page. Open the terminal and copy the commands for your system.
 
@@ -84,7 +94,7 @@ The checksum detects a damaged download. It does not prove who made the program,
 1. Open Shsh. Choose the language and type the name of the server.
 2. Choose your username and a password. The program suggests a phrase, which you can use with `Tab`. Write it down before going on, because it asks for it again. **Keep it safe: it cannot be recovered.**
 3. Type `/add` and the name of the other person, for example `/add felipe`.
-4. The other person sees your request, opens it with `Enter`, chooses *Accept* and confirms with `Enter`.
+4. The other person sees your request, which can take a few minutes to appear. They open it with `Enter`, choose *Accept* and confirm with `Enter`.
 5. Open the chat with `Enter`, type your message and send it with `Enter`.
 6. Both of you type `/verify` and compare the code some other way, such as a call. If it is the same, press `C`. That is how you check that the server did not hand out false keys.
 
@@ -94,7 +104,9 @@ Next to your messages, `✓` means that the server has it and `✓✓` that it r
 
 **How do I open it again?** From the same folder, with `./shsh`, or `.\shsh.exe` on Windows. It only asks for the password.
 
-**It does not connect.** Check the name of the server with the person who runs it. Messages you write in the meantime are sent when the connection comes back.
+**It takes a while to connect.** That is expected: messages pass through several computers of the Tor network, and opening the program is the slowest part.
+
+**It does not connect.** Check the name of the server with the person who runs it. If it is right, your network may block Tor: try another one. Shsh never connects without Tor. Messages you write in the meantime are sent when the connection comes back.
 
 **Where is my data?** Encrypted, in a folder of your user:
 
@@ -134,13 +146,15 @@ All of them work in both languages. `/` opens the menu.
 
 ```mermaid
 flowchart LR
-    A["Ana: shsh"] -- "encrypted message, over TLS" --> S["shsh-server"]
-    S -- "the same encrypted message" --> B["Beto: shsh"]
+    A["Ana: shsh"] -- "encrypted message, over Tor" --> S["shsh-server: mailbox 7f3a"]
+    S -- "the same encrypted message, over Tor" --> B["Beto: shsh"]
     A --- DA[("encrypted database")]
     B --- DB[("encrypted database")]
 ```
 
 - **Messages** are encrypted on your device with Olm, the double ratchet protocol, through [`vodozemac`](https://github.com/matrix-org/vodozemac). The private keys never leave it.
+- **Mailboxes** take the place of names. Each conversation uses two, one per person, and the server is not told whose they are. The username is only for finding each other the first time.
+- **Tor** is inside the program, through [`arti-client`](https://docs.rs/arti-client), and hides your IP address from the server.
 - **The server** keeps the encrypted messages until the other person receives them, or for 7 days.
 - **Your device** keeps the chats encrypted with XChaCha20-Poly1305. Your password protects the key through Argon2id.
 
@@ -155,6 +169,20 @@ To know more, in Spanish: [threat model](docs/THREAT_MODEL.md), [protocol](docs/
 
 ## Security limits
 
+This is what the server sees:
+
+| Data | Does it see it? |
+|---|---|
+| Content of the messages | No |
+| Your IP address | No, it sees the Tor exit |
+| Which account writes to which | It is not told, but it can try to guess |
+| Which accounts exist and when they sign in | Yes |
+| That an account received a contact request | Yes, but not from whom |
+| When each mailbox is used | Yes, without a name |
+| Size of the messages | Only in steps |
+| Whether a message is a deletion order | Yes |
+
+- **Timing gives clues.** A malicious server can compare when an account connects with when certain mailboxes are used. If there are only two accounts, it is obvious who talks to whom.
 - **Comparing the code matters.** Without that step, a malicious server could pass for the other person on first contact.
 - **Deleting is a request.** A modified program can ignore it, and it does not reach screenshots, copies or backups.
 - **The password is the only defense** if somebody copies your files. A weak one can be guessed.
