@@ -109,7 +109,9 @@ fn repeating_an_accepted_request_gets_the_answer_again() {
     receive_from_stranger(&mut beto, &mut ana, &hello);
     // This answer expires in the queue.
     let lost = beto.profile().accept_contact(&ana.name, NOW).unwrap();
-    beto.profile().mark_accepted(&lost.delivery_id).unwrap();
+    beto.profile()
+        .mark_accepted(&lost.delivery_id, NOW)
+        .unwrap();
 
     let again = ana.profile().repeat_request(&beto.name, NOW).unwrap();
     beto.receive(&ana, &again);

@@ -27,7 +27,7 @@ use crate::{
     vault::{SealKey, WrappedMasterKey},
 };
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 const SCHEMA: &str = "
 CREATE TABLE vault (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -119,11 +119,30 @@ pub struct ContactRecord {
     pub last_sent_seq: u64,
     /// Orders this contact's sessions by last use.
     pub session_clock: u64,
+    /// Messages received whose receipt was not written yet.
+    pub receipts_due: Vec<MessageId>,
+    /// Whether something unreadable arrived since the last new session.
+    pub needs_reset: bool,
+    pub last_reset_ms: Option<u64>,
+}
+
+/// How far a message of this account went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Delivery {
+    /// The server did not confirm that it has it.
+    Pending,
+    /// The server has it since `at_ms`, or had it.
+    Sent { at_ms: u64 },
+    /// The other client answered that it has it. It does not mean that anyone read it.
+    Delivered,
+    /// The account of the contact does not exist anymore.
+    Failed,
 }
 
 #[derive(Serialize, Deserialize)]
 pub struct MessageRecord {
-    pub from_me: bool,
+    /// `None` if the contact wrote it.
+    pub delivery: Option<Delivery>,
     pub seq: u64,
     pub sent_at_ms: u64,
     pub text: Text,
@@ -134,6 +153,8 @@ pub struct OutboxRecord {
     pub recipient: Username,
     pub olm_type: u8,
     pub ciphertext: Vec<u8>,
+    /// The contact and the message it carries, if it is one that is shown.
+    pub message: Option<(i64, MessageId)>,
 }
 
 pub struct Store {
@@ -403,6 +424,37 @@ impl Records<'_> {
         Ok(())
     }
 
+    pub fn message(&self, contact_id: i64, id: &MessageId) -> Result<Option<MessageRecord>> {
+        let sealed: Option<Vec<u8>> = self
+            .connection
+            .query_row(
+                "SELECT sealed FROM messages WHERE contact_id = ?1 AND message_id = ?2",
+                params![contact_id, id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(sealed) = sealed else {
+            return Ok(None);
+        };
+        let context = message_context(contact_id, id)?;
+        open_record(&self.chat_key(contact_id)?, &context, &sealed).map(Some)
+    }
+
+    pub fn save_message(
+        &self,
+        contact_id: i64,
+        id: &MessageId,
+        message: &MessageRecord,
+    ) -> Result<()> {
+        let context = message_context(contact_id, id)?;
+        let sealed = seal_record(&self.chat_key(contact_id)?, &context, message)?;
+        self.connection.execute(
+            "UPDATE messages SET sealed = ?3 WHERE contact_id = ?1 AND message_id = ?2",
+            params![contact_id, id, sealed],
+        )?;
+        Ok(())
+    }
+
     /// Returns `false` if the message had already been processed.
     pub fn mark_message_seen(&self, contact_id: i64, id: &MessageId) -> Result<bool> {
         let inserted = self.connection.execute(
@@ -426,7 +478,7 @@ impl Records<'_> {
 
     pub fn mark_delivery_seen(&self, contact_id: i64, id: &[u8; 16]) -> Result<()> {
         self.connection.execute(
-            "INSERT INTO seen_deliveries VALUES (?1, ?2)",
+            "INSERT OR IGNORE INTO seen_deliveries VALUES (?1, ?2)",
             params![contact_id, id],
         )?;
         Ok(())
@@ -454,10 +506,19 @@ impl Records<'_> {
         Ok(())
     }
 
-    pub fn delete_outbox(&self, id: &[u8; 16]) -> Result<()> {
-        self.connection
-            .execute("DELETE FROM outbox WHERE delivery_id = ?1", [id])?;
-        Ok(())
+    /// Removes a pending message and returns what it was, if it was still there.
+    pub fn take_outbox(&self, id: &[u8; 16]) -> Result<Option<OutboxRecord>> {
+        let sealed: Option<Vec<u8>> = self
+            .connection
+            .query_row(
+                "DELETE FROM outbox WHERE delivery_id = ?1 RETURNING sealed",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        sealed
+            .map(|sealed| open_record(self.master, &context("outbox", &[id])?, &sealed))
+            .transpose()
     }
 
     fn chat_key(&self, contact_id: i64) -> Result<SealKey> {

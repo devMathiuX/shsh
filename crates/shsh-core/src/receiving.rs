@@ -14,7 +14,7 @@ use crate::{
     identity::VerifiedIdentity,
     profile::{Incoming, Profile, add_session, send},
     session::{self, StoredSession},
-    store::{ContactRecord, MessageRecord, Records},
+    store::{ContactRecord, Delivery, MessageRecord, Records},
 };
 
 /// The result of a delivery. It can be acknowledged to the server, except where noted.
@@ -199,7 +199,24 @@ fn apply(
             contact.introduction = Introduction::Accepted;
         }
         (Status::RequestReceived, Body::ContactRequest) => {}
+        // Blocking someone does not change what they already had.
+        (Status::Blocked, Body::Receipt { .. }) => {}
         _ => return Ok(Received::Discarded),
+    }
+
+    match &envelope.body {
+        Body::Text { .. } => contact.receipts_due.push(envelope.message_id),
+        Body::Receipt { message_ids } => {
+            for id in message_ids {
+                if let Some(mut message) = records.message(contact_id, id)?
+                    && message.delivery.is_some()
+                {
+                    message.delivery = Some(Delivery::Delivered);
+                    records.save_message(contact_id, id, &message)?;
+                }
+            }
+        }
+        _ => {}
     }
 
     if let Body::Text {
@@ -213,7 +230,7 @@ fn apply(
             contact_id,
             &envelope.message_id,
             &MessageRecord {
-                from_me: false,
+                delivery: None,
                 seq: envelope.seq,
                 sent_at_ms: envelope.sent_at_ms,
                 text: text.clone(),

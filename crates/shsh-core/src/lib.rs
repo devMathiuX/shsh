@@ -10,6 +10,7 @@ pub mod identity;
 pub mod passphrase;
 pub mod profile;
 pub mod receiving;
+pub mod reconnect;
 mod session;
 mod store;
 mod vault;

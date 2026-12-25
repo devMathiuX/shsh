@@ -8,21 +8,28 @@ use std::path::Path;
 use secrecy::SecretString;
 use shsh_proto::{
     IdentityKeys, KeyKind, Signature, SignedIdentity, SignedKey,
-    content::{Body, Envelope, MAX_TEXT_LEN, MessageId, Text},
+    content::{Body, Envelope, MAX_IDS, MAX_TEXT_LEN, MessageId, Text},
     names::{ServerName, Username},
 };
 use vodozemac::olm::Account;
 
 use crate::{
     Error, Result,
+    contacts::Status,
     identity::{self, Purpose, identity_keys},
-    session::{self, StoredSession},
+    session::{self, StoredSession, Window},
     store::{
         AccountRecord, AccountStatus, ContactRecord, MessageRecord, OutboxRecord, Records, Store,
     },
     vault::random,
 };
 
+pub use crate::store::Delivery;
+
+/// The server deletes what nobody collected after this time.
+const EXPIRES_AFTER_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+/// How long a fallback key is handed out.
+const FALLBACK_KEY_LIFE_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 const MAX_SESSIONS: usize = 4;
 
 /// An open profile. Dropping it wipes the master key and closes the database.
@@ -54,10 +61,18 @@ pub struct Incoming {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Message {
     pub id: MessageId,
-    pub from_me: bool,
+    /// How far it went. `None` if the contact wrote it.
+    pub delivery: Option<Delivery>,
     pub seq: u64,
     pub sent_at_ms: u64,
     pub text: Text,
+}
+
+impl Delivery {
+    /// Whether the message may have expired in the server before anyone collected it.
+    pub fn is_overdue(self, now_ms: u64) -> bool {
+        matches!(self, Self::Sent { at_ms } if now_ms.saturating_sub(at_ms) >= EXPIRES_AFTER_MS)
+    }
 }
 
 impl Profile {
@@ -115,9 +130,17 @@ impl Profile {
         })
     }
 
-    /// Whether the server never confirmed a fallback key.
+    /// Whether there is a fallback key that the server did not confirm, or none at all.
     pub fn needs_fallback_key(&mut self) -> Result<bool> {
-        Ok(self.status()?.fallback_confirmed_at_ms.is_none())
+        let account = self.store.transaction(|records| records.account())?;
+        let never = account.status.fallback_confirmed_at_ms.is_none();
+        Ok(never || account.unconfirmed_fallback.is_some())
+    }
+
+    /// Whether it is time to replace the fallback key that the server has.
+    pub fn is_fallback_key_old(&mut self, now_ms: u64) -> Result<bool> {
+        let confirmed = self.status()?.fallback_confirmed_at_ms;
+        Ok(confirmed.is_some_and(|at| now_ms.saturating_sub(at) >= FALLBACK_KEY_LIFE_MS))
     }
 
     fn status(&mut self) -> Result<AccountStatus> {
@@ -231,9 +254,52 @@ impl Profile {
         })
     }
 
-    pub fn mark_accepted(&mut self, delivery_id: &[u8; 16]) -> Result<()> {
-        self.store
-            .transaction(|records| records.delete_outbox(delivery_id))
+    /// Call it when the server confirms that it has a message.
+    pub fn mark_accepted(&mut self, delivery_id: &[u8; 16], now_ms: u64) -> Result<()> {
+        self.finish_pending(delivery_id, Delivery::Sent { at_ms: now_ms })
+    }
+
+    /// Call it when the server says that the recipient does not exist.
+    pub fn mark_failed(&mut self, delivery_id: &[u8; 16]) -> Result<()> {
+        self.finish_pending(delivery_id, Delivery::Failed)
+    }
+
+    fn finish_pending(&mut self, delivery_id: &[u8; 16], delivery: Delivery) -> Result<()> {
+        self.store.transaction(|records| {
+            let sent = records.take_outbox(delivery_id)?;
+            let Some((contact_id, message_id)) = sent.and_then(|sent| sent.message) else {
+                return Ok(());
+            };
+            match records.message(contact_id, &message_id)? {
+                // The receipt can arrive before the answer of the server.
+                Some(mut message) if message.delivery == Some(Delivery::Pending) => {
+                    message.delivery = Some(delivery);
+                    records.save_message(contact_id, &message_id, &message)
+                }
+                _ => Ok(()),
+            }
+        })
+    }
+
+    /// Writes the receipts that are due, one message for each contact.
+    pub fn write_receipts(&mut self, now_ms: u64) -> Result<()> {
+        let me = (&self.username, &self.keys);
+        self.store.transaction(|records| {
+            for (id, mut contact) in records.contacts()? {
+                if contact.receipts_due.is_empty() || contact.status() != Status::Accepted {
+                    continue;
+                }
+                let count = contact.receipts_due.len().min(MAX_IDS);
+                let message_ids = contact.receipts_due.drain(..count).collect();
+                let body = Body::Receipt { message_ids };
+                match send(records, me, (id, &mut contact), body, now_ms) {
+                    // They stay due, because the change to the contact was not stored.
+                    Ok(_) | Err(Error::SendWindowFull | Error::NoSession) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            Ok(())
+        })
     }
 
     pub fn messages(&mut self, contact: &Username) -> Result<Vec<Message>> {
@@ -244,7 +310,7 @@ impl Profile {
                 .into_iter()
                 .map(|(id, record)| Message {
                     id,
-                    from_me: record.from_me,
+                    delivery: record.delivery,
                     seq: record.seq,
                     sent_at_ms: record.sent_at_ms,
                     text: record.text,
@@ -280,7 +346,14 @@ pub(crate) fn send(
         body,
     };
     let padded = envelope.encode().map_err(|_| Error::MessageTooLarge)?;
-    let (olm_type, ciphertext) = session::encrypt(&mut stored.session, &padded)?.to_parts();
+    let is_text = matches!(envelope.body, Body::Text { .. });
+    let window = if is_text {
+        Window::Text
+    } else {
+        Window::Control
+    };
+    let message = session::encrypt(&mut stored.session, &padded, window)?;
+    let (olm_type, ciphertext) = message.to_parts();
     let outgoing = Outgoing {
         delivery_id: random()?,
         recipient: contact.username.clone(),
@@ -295,7 +368,7 @@ pub(crate) fn send(
             contact_id,
             &envelope.message_id,
             &MessageRecord {
-                from_me: true,
+                delivery: Some(Delivery::Pending),
                 seq: envelope.seq,
                 sent_at_ms: now_ms,
                 text: text.clone(),
@@ -308,6 +381,7 @@ pub(crate) fn send(
             recipient: outgoing.recipient.clone(),
             olm_type: outgoing.olm_type,
             ciphertext: outgoing.ciphertext.clone(),
+            message: is_text.then_some((contact_id, envelope.message_id)),
         },
     )?;
     Ok(outgoing)

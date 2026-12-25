@@ -19,13 +19,15 @@ use crate::{
     Error, Result,
     contacts::Status,
     identity::{Purpose, VerifiedIdentity},
-    profile::{Incoming, Profile},
+    profile::{Incoming, Outgoing, Profile},
     receiving::Received,
     verification::VerificationCode,
 };
 
 /// Wait before trying again what the server refused without saying for how long.
 const DEFAULT_PAUSE_MS: u64 = 60_000;
+/// Without deliveries for this long, the server has nothing else waiting.
+const QUIET_MS: u64 = 30_000;
 
 /// Why the connection cannot go on.
 #[derive(Debug, thiserror::Error)]
@@ -41,8 +43,11 @@ pub enum Fault {
 pub enum Event {
     /// The server accepted this account.
     Online,
-    /// The connection is about to end. Trying again on its own would not help.
-    Refused(ErrorCode),
+    /// The server does not want this connection, so close it.
+    Refused {
+        code: ErrorCode,
+        retry_after_secs: Option<u32>,
+    },
     ContactsChanged,
     MessagesChanged(Username),
     Notice(Notice),
@@ -58,6 +63,8 @@ pub enum Notice {
     ContactBlocked(Username),
     UnknownUser(Username),
     RequestSent(Username),
+    /// The connection ended before the request could be written.
+    RequestNotSent(Username),
     RequestReceived(Username),
     RequestAccepted(Username),
     KeyChanged(Username),
@@ -85,6 +92,8 @@ enum Waiting {
 enum Claim {
     Request,
     Session,
+    /// To replace a session that failed.
+    Reset,
 }
 
 #[derive(Default)]
@@ -97,6 +106,8 @@ struct Connection {
     sending: bool,
     /// Deliveries that wait for the identity of their sender, in order.
     lookups: HashMap<Username, Vec<(u64, Incoming)>>,
+    /// When the account was accepted or something last arrived.
+    last_delivery_ms: u64,
 }
 
 pub struct Engine {
@@ -151,14 +162,27 @@ impl Engine {
         );
     }
 
+    /// What was on its way stays stored, except for the requests to add someone.
     pub fn disconnected(&mut self) {
-        self.connection = None;
         self.frames.clear();
+        let Some(connection) = self.connection.take() else {
+            return;
+        };
+        for waiting in connection.waiting.into_values() {
+            if let Waiting::Claim {
+                username,
+                purpose: Claim::Request,
+            } = waiting
+            {
+                self.notify(Notice::RequestNotSent(username));
+            }
+        }
     }
 
     /// Call it every second or so, to send what had to wait.
     pub fn tick(&mut self, now_ms: u64) -> Result<()> {
         self.held_until_ms.retain(|_, until| *until > now_ms);
+        self.replace_old_fallback_key(now_ms)?;
         self.send_pending(now_ms)
     }
 
@@ -172,10 +196,13 @@ impl Engine {
         };
         match (waiting, frame.message) {
             (None, message) => self.handle_unasked(message, now_ms)?,
-            (Some(waiting), ServerMessage::Error { code, .. }) if ends_connection(code) => {
-                drop(waiting);
-                self.events.push_back(Event::Refused(code));
-            }
+            (
+                Some(_),
+                ServerMessage::Error {
+                    code,
+                    retry_after_secs,
+                },
+            ) if ends_connection(code) => self.refused(code, retry_after_secs),
             (
                 Some(waiting),
                 ServerMessage::Error {
@@ -274,7 +301,10 @@ impl Engine {
             ServerMessage::KeysLow { one_time_keys } if self.is_online() => {
                 self.publish_keys(one_time_keys)?;
             }
-            ServerMessage::Error { code, .. } => self.events.push_back(Event::Refused(code)),
+            ServerMessage::Error {
+                code,
+                retry_after_secs,
+            } => self.refused(code, retry_after_secs),
             _ => return Err(Fault::Protocol),
         }
         Ok(())
@@ -299,12 +329,14 @@ impl Engine {
                 }
                 if let Some(connection) = &mut self.connection {
                     connection.online = true;
+                    connection.last_delivery_ms = now_ms;
                 }
                 self.events.push_back(Event::Online);
                 self.publish_keys(one_time_keys)?;
                 for contact in self.profile.contacts()? {
                     if contact.status == Status::Accepted {
                         self.claim_missing_session(&contact.username)?;
+                        self.claim_reset(&contact.username, now_ms)?;
                     }
                 }
             }
@@ -326,9 +358,10 @@ impl Engine {
                 }
                 self.finish_lookup(&username, identity.as_ref(), now_ms)?;
             }
-            (Waiting::Delivery(delivery_id, _), ServerMessage::Accepted) => {
-                self.profile.mark_accepted(&delivery_id)?;
+            (Waiting::Delivery(delivery_id, recipient), ServerMessage::Accepted) => {
+                self.profile.mark_accepted(&delivery_id, now_ms)?;
                 self.set_sending(false);
+                self.events.push_back(Event::MessagesChanged(recipient));
             }
             (Waiting::Ack, ServerMessage::Acked) => {}
             _ => return Err(Fault::Protocol),
@@ -347,12 +380,17 @@ impl Engine {
         let pause_ms = retry_after_secs.map_or(DEFAULT_PAUSE_MS, |secs| u64::from(secs) * 1000);
         let until_ms = now_ms.saturating_add(pause_ms);
         match waiting {
-            Waiting::Hello | Waiting::Access => self.events.push_back(Event::Refused(code)),
+            Waiting::Hello | Waiting::Access => self.refused(code, retry_after_secs),
             Waiting::Keys { .. } => {
                 if let Some(connection) = &mut self.connection {
                     connection.publishing = false;
                 }
             }
+            // Nobody asked for this one. The next connection tries again.
+            Waiting::Claim {
+                purpose: Claim::Reset,
+                ..
+            } => {}
             Waiting::Claim { username, .. } => self.notify(match code {
                 ErrorCode::UnknownUser => Notice::UnknownUser(username),
                 _ => Notice::TooManyRequests,
@@ -363,7 +401,9 @@ impl Engine {
                 self.set_sending(false);
                 match code {
                     ErrorCode::UnknownUser => {
-                        self.profile.mark_accepted(&delivery_id)?;
+                        self.profile.mark_failed(&delivery_id)?;
+                        self.events
+                            .push_back(Event::MessagesChanged(recipient.clone()));
                         self.notify(Notice::NotDelivered(recipient));
                     }
                     ErrorCode::RateLimited => self.paused_until_ms = until_ms,
@@ -394,15 +434,35 @@ impl Engine {
     }
 
     fn publish_keys(&mut self, one_time_keys: u32) -> Result<()> {
-        let publishing = self.connection.as_ref().is_none_or(|c| c.publishing);
         let needs_fallback = self.profile.needs_fallback_key()?;
-        if publishing || (one_time_keys >= LOW_KEYS && !needs_fallback) {
+        if self.is_publishing() || (one_time_keys >= LOW_KEYS && !needs_fallback) {
             return Ok(());
         }
         let stored = usize::try_from(one_time_keys).unwrap_or(usize::MAX);
-        let missing = MAX_PUBLISHED_KEYS.saturating_sub(stored);
-        let one_time = self.profile.generate_one_time_keys(missing)?;
-        let fallback = if needs_fallback {
+        self.publish(MAX_PUBLISHED_KEYS.saturating_sub(stored), needs_fallback)
+    }
+
+    /// Only the previous fallback key keeps working. That is why a new one waits until
+    /// everything that could be using it was read.
+    fn replace_old_fallback_key(&mut self, now_ms: u64) -> Result<()> {
+        let quiet = self.connection.as_ref().is_some_and(|c| {
+            let idle_ms = now_ms.saturating_sub(c.last_delivery_ms);
+            c.online && !c.publishing && c.lookups.is_empty() && idle_ms >= QUIET_MS
+        });
+        if quiet && self.profile.is_fallback_key_old(now_ms)? {
+            // No one-time keys: the server says on its own when it needs more.
+            self.publish(0, true)?;
+        }
+        Ok(())
+    }
+
+    fn is_publishing(&self) -> bool {
+        self.connection.as_ref().is_none_or(|c| c.publishing)
+    }
+
+    fn publish(&mut self, one_time_keys: usize, with_fallback: bool) -> Result<()> {
+        let one_time = self.profile.generate_one_time_keys(one_time_keys)?;
+        let fallback = if with_fallback {
             Some(self.profile.rotate_fallback_key()?)
         } else {
             None
@@ -454,6 +514,9 @@ impl Engine {
             (Claim::Session, Some(Status::Accepted)) if self.profile.needs_session(username)? => {
                 self.profile.start_session(username, &key)?;
             }
+            (Claim::Reset, Some(Status::Accepted)) => {
+                self.profile.reset_session(username, &key, now_ms)?;
+            }
             _ => {}
         }
         Ok(())
@@ -461,6 +524,9 @@ impl Engine {
 
     fn handle_delivery(&mut self, queue_id: u64, incoming: Incoming, now_ms: u64) -> Result<()> {
         let sender = incoming.sender.clone();
+        if let Some(connection) = &mut self.connection {
+            connection.last_delivery_ms = now_ms;
+        }
         let lookups = self.connection.as_mut().map(|c| &mut c.lookups);
         if let Some(waiting) = lookups.and_then(|lookups| lookups.get_mut(&sender)) {
             waiting.push((queue_id, incoming));
@@ -482,7 +548,10 @@ impl Engine {
                 );
                 Ok(())
             }
-            received => self.finish_delivery(queue_id, &sender, status, received),
+            received => {
+                self.recover(&incoming, status, &received, now_ms)?;
+                self.finish_delivery(queue_id, &sender, status, received)
+            }
         }
     }
 
@@ -514,7 +583,35 @@ impl Engine {
                 (Received::OtherIdentity, _) => Received::Unreadable,
                 (received, _) => received,
             };
+            self.recover(&incoming, status, &received, now_ms)?;
             self.finish_delivery(queue_id, username, status, received)?;
+        }
+        Ok(())
+    }
+
+    /// After something unreadable, prepares a new session so that it does not go on.
+    fn recover(
+        &mut self,
+        incoming: &Incoming,
+        status: Option<Status>,
+        received: &Received,
+        now_ms: u64,
+    ) -> Result<()> {
+        if *received == Received::Unreadable && status.is_some() {
+            self.profile.note_unreadable(incoming)?;
+            self.claim_reset(&incoming.sender, now_ms)?;
+        }
+        Ok(())
+    }
+
+    fn claim_reset(&mut self, contact: &Username, now_ms: u64) -> Result<()> {
+        let is_reset = |waiting: &Waiting| matches!(waiting, Waiting::Claim { username, purpose: Claim::Reset } if username == contact);
+        let claimed = self
+            .connection
+            .as_ref()
+            .is_some_and(|c| c.waiting.values().any(is_reset));
+        if !claimed && self.profile.should_reset_session(contact, now_ms)? {
+            self.claim(contact, Claim::Reset);
         }
         Ok(())
     }
@@ -537,7 +634,7 @@ impl Engine {
                     }
                     _ => {}
                 }
-                if matches!(envelope.body, Body::Text { .. }) {
+                if matches!(envelope.body, Body::Text { .. } | Body::Receipt { .. }) {
                     self.events
                         .push_back(Event::MessagesChanged(sender.clone()));
                 }
@@ -560,10 +657,12 @@ impl Engine {
         if busy || !self.is_online() || now_ms < self.paused_until_ms {
             return Ok(());
         }
-        let next = self.profile.pending()?.into_iter().find(|message| {
-            let held = self.held_until_ms.get(&message.recipient);
-            held.is_none_or(|until| now_ms >= *until)
-        });
+        let mut next = self.next_pending(now_ms)?;
+        if next.is_none() {
+            // Receipts go last. While other messages are sent, more of them join.
+            self.profile.write_receipts(now_ms)?;
+            next = self.next_pending(now_ms)?;
+        }
         if let Some(message) = next {
             self.set_sending(true);
             let waiting = Waiting::Delivery(message.delivery_id, message.recipient.clone());
@@ -579,6 +678,14 @@ impl Engine {
             );
         }
         Ok(())
+    }
+
+    fn next_pending(&mut self, now_ms: u64) -> Result<Option<Outgoing>> {
+        let pending = self.profile.pending()?;
+        Ok(pending.into_iter().find(|message| {
+            let held = self.held_until_ms.get(&message.recipient);
+            held.is_none_or(|until| now_ms >= *until)
+        }))
     }
 
     fn set_sending(&mut self, sending: bool) {
@@ -614,6 +721,13 @@ impl Engine {
     fn report_changed_key(&mut self, contact: &Username) {
         self.events.push_back(Event::ContactsChanged);
         self.notify(Notice::KeyChanged(contact.clone()));
+    }
+
+    fn refused(&mut self, code: ErrorCode, retry_after_secs: Option<u32>) {
+        self.events.push_back(Event::Refused {
+            code,
+            retry_after_secs,
+        });
     }
 
     fn notify(&mut self, notice: Notice) {
