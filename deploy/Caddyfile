@@ -6,7 +6,7 @@
 }
 
 {$SHSH_SERVER_NAME} {
-	handle /v1/ws {
+	handle /v2/ws {
 		reverse_proxy server:8080
 	}
 	handle {

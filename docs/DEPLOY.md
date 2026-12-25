@@ -32,7 +32,7 @@ flowchart LR
    docker compose up -d --build
    ```
 
-4. Comprobá que TLS funciona. Tiene que responder `404` sin errores de certificado, porque solo existe la ruta `/v1/ws`:
+4. Comprobá que TLS funciona. Tiene que responder `404` sin errores de certificado, porque solo existe la ruta `/v2/ws`:
 
    ```
    curl -i https://chat.example.com/
@@ -43,11 +43,11 @@ Para probarlo en tu equipo, usá `SHSH_SERVER_NAME=localhost`. Caddy crea un cer
 ## Desplegar en Fly.io
 
 > [!WARNING]
-> Todavía no uses esta opción con cuentas reales. Está preparada para la versión 2 del protocolo, que llega por Tor, y no se probó en una máquina de Fly.io. En la 0.1.0 todos los clientes compartirían los límites por IP, porque llegan desde el proxy de Fly.io.
+> Todavía no uses esta opción con cuentas reales. No se probó en una máquina de Fly.io, con conexiones largas a través de Tor.
 
 Es una alternativa a Docker Compose y Caddy que entra en el [plan gratuito](https://docs.fly.io/about/free-plan), aunque pide una tarjeta. La configuración está en [`fly.toml`](../fly.toml): una máquina de 256 MB y un disco de 1 GB, unos 2,34 USD de los 5 gratuitos por mes. **Si pasás los 5 USD, Fly.io cobra el mes entero.**
 
-**Quién ve qué:** el proxy de Fly.io abre TLS. No puede leer los mensajes, pero sí ver lo mismo que el servidor, como qué cuentas entran.
+**Quién ve qué:** el proxy de Fly.io abre TLS. No puede leer los mensajes, pero sí ver lo mismo que el servidor: qué cuentas entran, y qué buzones se usan y cuándo. La IP que recibe es la de una salida de Tor.
 
 1. Instalá [`flyctl`](https://docs.fly.io/flyctl/install) e iniciá sesión con `fly auth login`.
 2. Elegí el nombre de la aplicación y cambialo en las dos líneas de `fly.toml`. Vale lo mismo que para el dominio: **si lo cambiás después, las cuentas dejan de poder entrar**.
@@ -90,23 +90,27 @@ Las copias diarias del disco están desactivadas, porque conservarían mensajes 
 | `SHSH_LISTEN` | Dirección y puerto donde escucha | `127.0.0.1:8080`; en la imagen, `0.0.0.0:8080` |
 | `SHSH_DATA_DIR` | Carpeta de la base de datos | `data`; en la imagen, `/data` |
 | `SHSH_SECRET_FILE` | Clave de los nombres eliminados | Dentro de la carpeta de datos; en la imagen, `/secret/deleted-usernames.key` |
-| `SHSH_TRUSTED_PROXIES` | IP de los proxies, separadas por comas | Ninguna |
+| `SHSH_MAX_CONNECTIONS` | Conexiones abiertas a la vez | `5000` |
+| `SHSH_NEW_ACCOUNTS_PER_HOUR` | Cuentas nuevas por hora, en todo el servidor | `100` |
+| `SHSH_NEW_MAILBOXES_PER_HOUR` | Buzones nuevos por hora, en todo el servidor | `1000` |
 
-Si `SHSH_TRUSTED_PROXIES` está vacía, todos los clientes parecen venir del proxy y comparten los límites por IP. Si incluye una dirección que no es tu proxy, quien la use puede falsear la suya. Por eso `compose.yaml` le da a Caddy una IP fija.
+Cada persona usa una conexión para su cuenta, una por contacto para leer, y otra por cada chat en el que escribió hace poco. Alguien con 20 contactos ocupa entre 21 y 41. Tenelo en cuenta al elegir los topes y, en Fly.io, `hard_limit`.
+
+Los límites no dependen de la IP, porque los clientes llegan por Tor.
 
 ## Qué protege esta configuración
 
 - El servidor corre con el usuario 65532, sin privilegios, sin shell y con el sistema de archivos en solo lectura.
 - Solo Caddy publica puertos.
-- `shsh-server` no registra IP, usuarios ni contenido. El `Caddyfile` no activa el registro de accesos y excluye los errores de pedidos, porque incluyen la IP. Si agregás `log` a tu sitio, empezás a guardarla.
+- `shsh-server` no registra IP, usuarios ni contenido. El `Caddyfile` no activa el registro de accesos y excluye los errores de pedidos, porque incluyen la IP. La de los clientes es la de una salida de Tor.
 
-Tu proveedor de alojamiento igual puede ver qué direcciones se conectan y cuándo.
+Tu proveedor de alojamiento igual puede ver cuándo hay conexiones y cuánto ocupan.
 
 ## Copias de seguridad
 
 Hay dos volúmenes y conviene copiarlos **a lugares distintos**:
 
-- `shsh_data`: cuentas, claves públicas y mensajes pendientes cifrados.
+- `shsh_data`: cuentas, claves públicas, buzones y mensajes pendientes cifrados.
 - `shsh_secret`: la clave que protege los hashes de los nombres eliminados. Con la base y esta clave juntas, se puede averiguar qué nombres se eliminaron probando uno por uno.
 
 Pará el servidor antes de copiar la base, con `docker compose stop server`. Tené en cuenta que:
@@ -127,5 +131,4 @@ Los clientes se reconectan solos. Los mensajes pendientes se conservan.
 
 ## Límites conocidos
 
-- Docker puede ocultar la IP de quienes se conectan por IPv6 si la red de contenedores solo tiene IPv4. En ese caso comparten los límites por IP. Se evita [activando IPv6 en Docker](https://docs.docker.com/engine/daemon/ipv6/) o publicando solo un registro DNS de tipo A.
 - Una sola instancia: los límites y las conexiones activas viven en la memoria del proceso.
