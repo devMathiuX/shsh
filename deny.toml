@@ -7,11 +7,19 @@ all-features = true
 # An unmaintained crate is also a finding.
 unmaintained = "all"
 yanked = "deny"
+# All of them come with `arti-client`, the Tor client, which has no version without them.
+ignore = [
+    { id = "RUSTSEC-2023-0071", reason = "`rsa` can leak private keys through timing. A Tor client only checks signatures, with public keys" },
+    { id = "RUSTSEC-2024-0436", reason = "`paste` is unmaintained. It only runs while compiling" },
+    { id = "RUSTSEC-2026-0542", reason = "`humantime` is unmaintained. It only reads and writes times" },
+]
 
 [licenses]
 allow = [
     "Apache-2.0",
+    "BSD-2-Clause",
     "BSD-3-Clause",
+    "CC0-1.0",
     "ISC",
     "MIT",
     "MPL-2.0",

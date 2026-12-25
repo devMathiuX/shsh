@@ -17,6 +17,7 @@ publish = false
 [workspace.dependencies]
 shsh-core = { path = "crates/shsh-core" }
 shsh-proto = { path = "crates/shsh-proto" }
+arti-client = { version = "0.49.0", default-features = false, features = ["compression", "rustls", "static-sqlite", "tokio"] }
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "zeroize"] }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "ws"] }
 chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc", "zeroize"] }
@@ -30,7 +31,8 @@ jiff = "1.1.1"
 postcard = { version = "1.2.0", default-features = false, features = ["alloc"] }
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 ratatui = "0.30.2"
-rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
+# `arti-client` needs a version below 0.43, and only one can link SQLite.
+rusqlite = { version = "0.42.0", default-features = false, features = ["bundled"] }
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 secrecy = "0.10.3"
 serde = { version = "1.0.230", features = ["derive"] }
@@ -40,6 +42,8 @@ tempfile = "3.27.0"
 thiserror = "2.0.24"
 tokio = { version = "1.55.0", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect"] }
+tor-rtcompat = { version = "0.49.0", default-features = false, features = ["rustls", "tokio"] }
+tracing = { version = "0.1.41", default-features = false, features = ["std"] }
 unic-langid = { version = "0.9.6", features = ["macros"] }
 unicode-segmentation = "1.14.0"
 unicode-width = "0.2.3"

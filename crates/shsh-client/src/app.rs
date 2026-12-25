@@ -32,6 +32,7 @@ use crate::{
     input::Input,
     net::{Link, LinkEvent, Reason},
     texts::{Language, Texts},
+    tor::Tor,
 };
 
 const MAX_NAME_LEN: usize = 253;
@@ -47,6 +48,7 @@ pub struct App {
     pub(crate) notice: Option<String>,
     files: Files,
     link: Option<Link>,
+    tor: Tor,
     pub(crate) work: Option<Work>,
     quit: bool,
     /// The time in milliseconds since 1970. Tests replace it.
@@ -223,6 +225,7 @@ impl App {
             screen,
             notice: None,
             auto_lock: Duration::from_secs(files.auto_lock_minutes() * 60),
+            tor: Tor::new(files.tor()),
             files,
             link: None,
             work: None,
@@ -233,6 +236,11 @@ impl App {
             },
             now_ms: Box::new(now_ms),
         }
+    }
+
+    /// Why the application cannot go on when the Tor network no longer accepts it.
+    pub fn old_tor(&self) -> String {
+        self.texts.get("error-tor-old")
     }
 
     pub fn should_quit(&self) -> bool {
@@ -287,10 +295,16 @@ impl App {
     /// waits in the server, because nothing acknowledges it.
     fn lock(&mut self) {
         self.link = None;
+        self.close_tor();
         self.work = None;
         // Leaving the screen closes the database and wipes what was open.
         self.screen = Screen::Unlock(Input::new(MAX_PASSWORD_LEN));
         self.notice = Some(self.texts.get("notice-locked"));
+    }
+
+    /// Ends every circuit. The next connection starts Tor again.
+    fn close_tor(&mut self) {
+        self.tor = Tor::new(self.files.tor());
     }
 
     fn lock_if_idle(&mut self) -> bool {
@@ -415,7 +429,7 @@ impl App {
             Step::Server => match typed.parse::<ServerName>() {
                 Ok(server) => {
                     // Nothing is created until there is a server that answers.
-                    self.link = Some(Link::open(&server));
+                    self.link = Some(Link::open(&server, &self.tor));
                     setup.server = Some(server);
                     setup.waiting = Some("setup-connecting");
                     return;
@@ -541,7 +555,7 @@ impl App {
             Ok(leaving) => leaving,
             Err(error) => return self.report(&error),
         };
-        self.link = Some(Link::open(profile.server()));
+        self.link = Some(Link::open(profile.server(), &self.tor));
         self.notice = None;
         self.screen = Screen::Chats(Box::new(Chats {
             engine: Engine::new(profile),
@@ -749,6 +763,7 @@ impl App {
     /// Destroys everything on this device and goes back to the start.
     fn delete_files(&mut self, notice: &str) {
         self.link = None;
+        self.close_tor();
         let start = Screen::Setup(Setup::new(Step::Language));
         if let Screen::Chats(chats) = std::mem::replace(&mut self.screen, start) {
             // The files go away in any case, so a failure here changes nothing.
@@ -968,7 +983,7 @@ impl App {
                 LinkEvent::Closed(reason) => self.reconnect(explain(reason), None),
                 LinkEvent::Retry => {
                     chats.retry_at = None;
-                    self.link = Some(Link::open(chats.engine.profile().server()));
+                    self.link = Some(Link::open(chats.engine.profile().server(), &self.tor));
                 }
             },
         }
@@ -1246,6 +1261,8 @@ fn edit(input: &mut Input, key: KeyEvent) {
 
 fn explain(reason: Reason) -> &'static str {
     match reason {
+        Reason::NoTor => "error-tor",
+        Reason::OldTor => "error-tor-old",
         Reason::Unreachable => "error-unreachable",
         Reason::Untrusted => "error-certificate",
         Reason::Lost => "error-lost",

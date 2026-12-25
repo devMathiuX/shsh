@@ -9,6 +9,7 @@ mod input;
 pub mod net;
 pub mod terminal;
 pub mod texts;
+pub mod tor;
 mod view;
 pub mod wrap;
 
@@ -89,6 +90,7 @@ async fn drive(mut app: App, terminal: &mut DefaultTerminal) -> std::io::Result<
     let mut keys = EventStream::new();
     let mut tick = interval(Duration::from_secs(1));
     let mut stop = std::pin::pin!(terminal::stop_requested());
+    tor::watch_for_the_end();
     while !app.should_quit() {
         terminal.draw(|frame| app.draw(frame))?;
         if app.has_work() {
@@ -106,6 +108,8 @@ async fn drive(mut app: App, terminal: &mut DefaultTerminal) -> std::io::Result<
             event = app.next_link_event() => app.link_event(event),
             _ = tick.tick() => app.tick(),
             () = &mut stop => break,
+            // Returning restores the terminal before Tor ends the program.
+            () = tor::end_requested() => return Err(std::io::Error::other(app.old_tor())),
         }
     }
     Ok(())
