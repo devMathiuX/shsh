@@ -61,12 +61,12 @@ sequenceDiagram
     S->>C: Deliver (mensajes pendientes, en orden)
 ```
 
-- El desafío tiene 32 bytes aleatorios, vale para una sola conexión y un solo intento, y vence a los 30 segundos.
+- El desafío tiene 32 bytes aleatorios, vale para una sola conexión y un solo intento, y vence a los 30 segundos. Para reintentar en la misma conexión, por ejemplo con otro nombre, el cliente pide uno nuevo con `RequestChallenge`.
 - `Register` reemplaza a `Login` en el primer uso. Lleva las claves públicas, la firma de identidad y la firma del desafío.
 - Repetir `Register` con el mismo usuario y las mismas claves devuelve éxito. Así se puede reintentar si se cortó la respuesta.
 - Un nombre en uso y uno eliminado devuelven el mismo error, `username_unavailable`.
 - Las claves de identidad de una cuenta no se pueden cambiar.
-- `DeleteAccount` necesita un desafío nuevo, que se pide con `RequestChallenge`.
+- `DeleteAccount` también necesita un desafío nuevo.
 - Cualquier fallo de acceso devuelve `auth_failed`, sin decir el motivo.
 
 ### Nombres de usuario
@@ -90,7 +90,7 @@ Cada pedido del cliente lleva un `request_id` de 32 bits, y la respuesta lo repi
 | `Send` | `delivery_id`, destinatario, persistente, tipo Olm, texto cifrado | `Accepted` |
 | `Ack` | lista de hasta 32 `queue_id` | `Acked` |
 | `RequestChallenge` | — | `Challenge` |
-| `DeleteAccount` | firma del desafío | `AccountDeleted` |
+| `DeleteAccount` | firma del desafío | `AccountRemoved` |
 
 ### Del servidor al cliente, sin pedido previo
 
@@ -269,7 +269,7 @@ En la versión 1 un cambio de clave no ocurre en el uso normal, así que indica 
 1. Enviar `AccountDeleted` a cada contacto y esperar cada `Accepted`.
 2. Pedir un desafío y enviar `DeleteAccount`.
 3. El servidor borra las claves, la cola recibida y los envíos comunes pendientes. Conserva las órdenes persistentes enviadas y guarda el hash del nombre.
-4. Al recibir `AccountDeleted` del servidor, destruir las claves y los archivos locales.
+4. Al recibir `AccountRemoved`, destruir las claves y los archivos locales.
 
 Sin conexión, el cliente avisa y no continúa sin permiso explícito.
 
