@@ -14,12 +14,15 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 async fn chat(server: &TestServer, connected: bool) -> (Person, Person) {
     let (mut ana, mut beto) = ana_and_beto(server, SIZE).await;
     ana.write("palabra_a");
+    ana.sent().await;
     beto.wait_for("ana palabra_a").await;
     beto.wait_a_moment().await;
     beto.write("palabra_b");
+    beto.sent().await;
     ana.wait_for("beto palabra_b").await;
     ana.wait_a_moment().await;
     ana.write("palabra_c");
+    ana.sent().await;
     beto.wait_for("ana palabra_c").await;
     beto.wait_a_moment().await;
     ana.wait_for("✓✓ vos palabra_c").await;
@@ -220,16 +223,17 @@ async fn an_account_is_deleted_everywhere() {
             0
         );
         assert_eq!(count("SELECT count(*) FROM deleted_usernames"), 1);
-        assert_eq!(count("SELECT count(*) FROM queue WHERE NOT persistent"), 0);
+        // Only Beto's mailbox is left, with what it takes to tell him.
+        assert_eq!(count("SELECT count(*) FROM mailboxes"), 1);
         if !connected {
-            assert_eq!(count("SELECT count(*) FROM queue"), 1);
+            assert_eq!(count("SELECT count(*) FROM letters WHERE persistent"), 1);
         }
 
         come_back(&mut beto, connected).await;
         assert!(shows(&mut beto, "ana eliminó su cuenta"));
         assert!(!shows(&mut beto, "Temporal:"));
         assert!(!shows(&mut beto, "palabra_a") && !shows(&mut beto, "palabra_b"));
-        assert_eq!(count("SELECT count(*) FROM queue"), 0);
+        assert_eq!(count("SELECT count(*) FROM letters"), 0);
 
         // Nobody else can take the name.
         ana.press(KeyCode::Enter);

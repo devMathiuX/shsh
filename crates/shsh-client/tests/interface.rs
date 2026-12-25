@@ -110,6 +110,7 @@ async fn chats_are_there_after_signing_in_again() {
     let server = TestServer::start().await;
     let (mut ana, mut beto) = ana_and_beto(&server, SIZE).await;
     ana.write("hola");
+    ana.sent().await;
     beto.wait_for("ana hola").await;
     beto.restart();
     beto.write("una clave equivocada");
@@ -169,6 +170,7 @@ async fn requests_can_be_rejected_and_contacts_blocked() {
     beto.wait_a_moment().await;
     beto.write("/unblock");
     ana.write("¿y ahora?");
+    ana.sent().await;
     beto.wait_for("ana ¿y ahora?").await;
     assert!(!beto.words().contains("¿me leés?"));
 }

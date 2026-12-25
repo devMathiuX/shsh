@@ -58,7 +58,8 @@ impl Default for Schedule {
 }
 
 impl Schedule {
-    /// Everything at once, which lets the server relate the mailboxes. Only for tests.
+    /// Everything at once, which lets the server relate the mailboxes. Only for tests and
+    /// development.
     pub const AT_ONCE: Self = Self {
         mailboxes_ms: 0,
         account_ms: 0,

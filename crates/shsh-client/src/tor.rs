@@ -2,7 +2,7 @@
 
 use std::{
     path::PathBuf,
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use arti_client::{
@@ -25,7 +25,7 @@ type Client = TorClient<PreferredRuntime>;
 #[derive(Clone)]
 pub struct Tor {
     folder: PathBuf,
-    running: Arc<OnceLock<Running>>,
+    running: Arc<Mutex<Option<Running>>>,
 }
 
 struct Running {
@@ -86,9 +86,11 @@ impl Tor {
             .await?)
     }
 
-    fn client(&self) -> Result<&Arc<Client>, Failure> {
-        if let Some(running) = self.running.get() {
-            return Ok(&running.client);
+    fn client(&self) -> Result<Arc<Client>, Failure> {
+        // Several connections start together, and only one of them can create it.
+        let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(running) = &*running {
+            return Ok(Arc::clone(&running.client));
         }
         let config = TorClientConfigBuilder::from_directories(
             self.folder.join("state"),
@@ -108,17 +110,18 @@ impl Tor {
             .bootstrap_behavior(BootstrapBehavior::Manual)
             .create_unbootstrapped();
         drop(entered);
-        let running = Running {
-            client: match client {
-                Ok(client) => client,
-                Err(error) => {
-                    runtime.shutdown_background();
-                    return Err(error.into());
-                }
-            },
-            runtime: Some(runtime),
+        let client = match client {
+            Ok(client) => client,
+            Err(error) => {
+                runtime.shutdown_background();
+                return Err(error.into());
+            }
         };
-        Ok(&self.running.get_or_init(|| running).client)
+        *running = Some(Running {
+            client: Arc::clone(&client),
+            runtime: Some(runtime),
+        });
+        Ok(client)
     }
 }
 

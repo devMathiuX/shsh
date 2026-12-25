@@ -66,8 +66,8 @@ danger-word = ELIMINAR
 danger-type-word = Escribí { $word } para confirmar
 danger-keys = Enter: seguir · Esc: cancelar
 leave-offline = No hay conexión, así que la cuenta no se puede eliminar del servidor. Si seguís, se borra solo lo de este equipo: tus contactos no se enteran, y tu nombre queda ocupado sin que nadie pueda volver a entrar.
-leaving-online = Avisando a tus contactos y eliminando la cuenta…
-leaving-online-keys = S: eliminar la cuenta sin esperar los avisos que faltan
+leaving-online = Avisando a tus contactos, y eliminando los buzones y la cuenta…
+leaving-online-keys = S: seguir sin esperar los pasos que faltan
 leaving-offline = Falta eliminar la cuenta del servidor. Sigue sola cuando vuelva la conexión, también si cerrás Shsh y lo abrís más tarde.
 leaving-offline-keys = S: borrar solo lo de este equipo y dejar la cuenta en el servidor
 

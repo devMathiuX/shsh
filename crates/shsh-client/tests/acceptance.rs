@@ -14,13 +14,16 @@ async fn two_people_register_add_each_other_and_chat_live() {
     let (mut ana, mut beto) = ana_and_beto(&server, NORMAL).await;
 
     ana.write("todo bien?");
+    ana.sent().await;
     beto.wait_for("ana todo bien?").await;
     // His application answers that it arrived before anything else goes out.
     beto.wait_a_moment().await;
     beto.write("todo bien, ¿y vos?");
+    beto.sent().await;
     ana.wait_for("beto todo bien, ¿y vos?").await;
     ana.wait_a_moment().await;
     ana.write("de diez 👍");
+    ana.sent().await;
     beto.wait_for("ana de diez").await;
 
     assert!(ana.words().contains("vos todo bien?"));
@@ -62,6 +65,7 @@ async fn the_interface_can_be_used_in_both_sizes() {
         let server = TestServer::start().await;
         let (mut ana, mut beto) = ana_and_beto(&server, size).await;
         ana.write("un mensaje bastante largo, que en una terminal angosta ocupa varias líneas");
+        ana.sent().await;
         beto.wait_for("angosta ocupa varias líneas").await;
 
         ana.type_text("/");
@@ -111,8 +115,53 @@ async fn a_line_of_a_message_cannot_pass_for_another_message() {
     let server = TestServer::start().await;
     let (mut ana, mut beatriz) = ana_and("beatriz_1", &server, SMALL).await;
     beatriz.write("hola");
+    beatriz.sent().await;
     ana.wait_for("hola").await;
     // With a long name, the text goes below the name.
     let screen = ana.screen();
     assert!(screen.contains("│ │ hola"), "{screen}");
+}
+
+/// The acceptance criterion of the mailboxes: whoever gets a copy of the database learns
+/// which accounts exist, but not who talks to whom.
+#[tokio::test]
+async fn the_server_does_not_store_who_talks_to_whom() {
+    let server = TestServer::start().await;
+    let (mut ana, mut beto) = ana_and_beto(&server, NORMAL).await;
+    beto.write("hola ana");
+    beto.sent().await;
+    ana.wait_for("beto hola ana").await;
+    ana.wait_a_moment().await;
+    // With something waiting on both sides, and a request that nobody read.
+    let mut eva = Person::registered("evangelina", &server, NORMAL).await;
+    eva.wait_a_moment().await;
+    beto.wait_a_moment().await;
+    beto.close();
+    ana.write("para después");
+    ana.wait_for("✓ vos para después").await;
+    ana.write("/agregar evangelina");
+    ana.wait_for("Solicitud enviada a evangelina").await;
+    ana.wait_a_moment().await;
+
+    assert_eq!(server.count("SELECT count(*) FROM letters"), 1);
+    assert_eq!(server.count("SELECT count(*) FROM requests"), 1);
+    assert_eq!(server.count("SELECT count(*) FROM mailboxes"), 3);
+    let has = |table: &str, needle: &[u8]| {
+        let bytes = server.dump(table);
+        bytes.windows(needle.len()).any(|window| window == needle)
+    };
+    assert!(has("accounts", b"evangelina"));
+    let mut own = vec![b"ana".to_vec(), b"beto".to_vec(), b"evangelina".to_vec()];
+    let accounts = server.blobs("accounts");
+    assert!(accounts.iter().any(|bytes| bytes.len() == 32));
+    own.extend(accounts);
+    for table in ["mailboxes", "letters", "requests"] {
+        for needle in &own {
+            assert!(!has(table, needle), "{table} has something of an account");
+        }
+    }
+    // A letter only says which mailbox it is for, and a request, which account.
+    for mailbox in server.blobs("mailboxes") {
+        assert!(!has("accounts", &mailbox) && !has("requests", &mailbox));
+    }
 }

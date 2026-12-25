@@ -70,6 +70,7 @@ async fn stopping_the_program_does_not_lose_or_repeat_messages() {
     }
     // The sessions still work in both directions.
     ana.write("sigue_todo_bien");
+    ana.sent().await;
     beto.wait_for("ana sigue_todo_bien").await;
     beto.wait_a_moment().await;
     ana.wait_for("✓✓ vos sigue_todo_bien").await;
