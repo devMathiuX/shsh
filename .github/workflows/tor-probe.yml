@@ -1,0 +1,29 @@
+# Temporary: measures the embedded Tor client on the three systems.
+name: Tor probe
+
+on:
+  pull_request:
+    paths: [.github/workflows/tor-probe.yml, crates/shsh-client/examples/tor_probe.rs]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: tor-${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install
+      - name: Build
+        run: cargo build --locked --package shsh-client --example tor_probe
+      - name: Measure
+        run: cargo run --locked --package shsh-client --example tor_probe
