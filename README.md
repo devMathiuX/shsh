@@ -2,7 +2,7 @@
 
 **Una charla de a dos, en sobre cerrado.**
 
-Shsh es un chat para dos personas con cifrado de extremo a extremo, que funciona por completo en la terminal. El servidor lleva los mensajes, pero no puede leerlos. Se conecta por Tor, así que tampoco ve tu dirección IP. Próximamente para Linux, macOS y Windows.
+Shsh es un chat para dos personas con cifrado de extremo a extremo, que funciona por completo en la terminal. El servidor lleva los mensajes, pero no puede leerlos. Se conecta por Tor, así que tampoco ve tu dirección IP. Para Linux, macOS y Windows.
 
 [Página web](https://devmathiux.github.io/shsh/) · [Instalar](#instalar) · [Primer mensaje](#enviar-el-primer-mensaje) · [Comandos](#comandos) · [Límites](#límites-de-seguridad) · [Read this in English](README.en.md)
 
@@ -22,17 +22,59 @@ Shsh es un chat para dos personas con cifrado de extremo a extremo, que funciona
 
 - Una terminal. En Windows, usá *Terminal* o *PowerShell*.
 - Una red que permita usar Tor.
-- El nombre de un servidor de Shsh, por ejemplo `chat.ejemplo.com`. Te lo da quien lo administra. Las dos personas tienen que usar el mismo. Si no tienen uno, pueden [levantar el suyo](docs/DEPLOY.md).
+- Un servidor, el mismo para las dos personas. Shsh ya trae uno público, `shsh-chat.fly.dev`. También pueden usar otro o [levantar el suyo](docs/DEPLOY.md).
 
 ## Instalar
 
-**Próximamente**, lista para descargar en Linux, macOS y Windows.
+Los programas están en la página de [versiones](https://github.com/devMathiuX/shsh/releases/latest). Abrí la terminal y copiá los comandos de tu sistema.
 
-Mientras tanto, se puede [compilar desde el código](#compilar-desde-el-código).
+### Linux
+
+Para equipos x86-64 con una distribución de 2022 o posterior.
+
+```sh
+curl -LO https://github.com/devMathiuX/shsh/releases/latest/download/shsh-linux-x86_64.tar.gz
+curl -LO https://github.com/devMathiuX/shsh/releases/latest/download/SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS &&
+  tar -xzf shsh-linux-x86_64.tar.gz &&
+  ./shsh
+```
+
+### macOS
+
+Para equipos con chip de Apple. Si el tuyo tiene un procesador Intel, cambiá `aarch64` por `x86_64`.
+
+```sh
+curl -LO https://github.com/devMathiuX/shsh/releases/latest/download/shsh-macos-aarch64.tar.gz
+curl -LO https://github.com/devMathiuX/shsh/releases/latest/download/SHA256SUMS
+shasum -a 256 --check --ignore-missing SHA256SUMS &&
+  tar -xzf shsh-macos-aarch64.tar.gz &&
+  ./shsh
+```
+
+### Windows
+
+En PowerShell:
+
+```powershell
+Invoke-WebRequest https://github.com/devMathiuX/shsh/releases/latest/download/shsh-windows-x86_64.zip -OutFile shsh-windows-x86_64.zip
+Invoke-WebRequest https://github.com/devMathiuX/shsh/releases/latest/download/SHA256SUMS -OutFile SHA256SUMS
+$sum = (Select-String ' shsh-windows' SHA256SUMS).Line.Split(' ')[0]
+if ((Get-FileHash shsh-windows-x86_64.zip).Hash -eq $sum) {
+  Expand-Archive shsh-windows-x86_64.zip -DestinationPath .
+  .\shsh.exe
+} else { 'La suma no coincide. No abras el programa y descargalo de nuevo.' }
+```
+
+### La suma SHA-256
+
+Los comandos comparan la descarga con la suma publicada y abren el programa solo si coinciden. **Si aparece un error de la suma, no abras el programa** y volvé a descargarlo.
+
+La suma detecta una descarga dañada. No prueba quién hizo el programa, porque está en la misma página. Los programas no están firmados: si los bajás con el navegador, macOS y Windows pueden mostrar una advertencia.
 
 ## Enviar el primer mensaje
 
-1. Abrí Shsh. Elegí el idioma y escribí el nombre del servidor.
+1. Abrí Shsh. Elegí el idioma y apretá `Enter` para usar el servidor público, o escribí el nombre de otro.
 2. Elegí tu nombre de usuario y una contraseña. El programa sugiere una frase, que podés usar con `Tab`. Anotala antes de seguir, porque la pide de nuevo. **Guardala bien: no se puede recuperar.**
 3. Escribí `/agregar` y el nombre de la otra persona, por ejemplo `/agregar felipe`.
 4. La otra persona ve tu solicitud, que puede tardar un poco en aparecer. La abre con `Enter`, elige *Aceptar* y confirma con `Enter`.
@@ -45,7 +87,9 @@ Junto a tus mensajes, `✓` significa que el servidor lo tiene y `✓✓` que ll
 
 **¿Cómo lo abro de nuevo?** Desde la misma carpeta, con `./shsh`, o `.\shsh.exe` en Windows. Te pide solo la contraseña.
 
-**No se conecta.** Revisá el nombre del servidor con quien lo administra. Si está bien, puede que tu red bloquee Tor: probá con otra. Los mensajes que escribas mientras tanto se envían cuando vuelva la conexión.
+**Tarda en conectarse.** Es normal que la primera vez tarde unos 10 segundos, porque se conecta por Tor.
+
+**No se conecta.** Puede que tu red bloquee Tor: probá con otra. Si usás un servidor propio o de alguien más, revisá su nombre. Los mensajes que escribas mientras tanto se envían cuando vuelva la conexión.
 
 **¿Dónde quedan mis datos?** Cifrados, en una carpeta de tu usuario:
 
@@ -124,6 +168,7 @@ Esto es lo que ve el servidor:
 | Si un mensaje es una orden de borrado | Sí |
 
 - **Tu proveedor de internet** ve que usás Tor, pero no a qué servidor te conectás.
+- **El servidor público** funciona en Fly.io. Esa empresa no puede leer los mensajes, pero ve lo mismo que el servidor.
 - **Los horarios dan pistas.** Un servidor malicioso puede comparar cuándo se conecta una cuenta y cuándo se usan ciertos buzones. Si hay solo dos cuentas, es obvio quién habla con quién.
 - **Comparar el código importa.** Sin ese paso, un servidor malicioso podría hacerse pasar por la otra persona en el primer contacto.
 - **Borrar es un pedido.** En el equipo de la otra persona no está garantizado: un programa modificado puede ignorarlo, y no alcanza a capturas, copias ni backups.
@@ -135,8 +180,6 @@ Esto es lo que ve el servidor:
 Si encontrás una falla de seguridad, seguí los pasos de [`SECURITY.md`](SECURITY.md).
 
 ## Compilar desde el código
-
-Todavía no se probó un chat completo por Tor contra un servidor publicado.
 
 Hace falta [Rust](https://rustup.rs) y un compilador de C.
 
