@@ -33,6 +33,7 @@ zeroize.workspace = true
 
 [dev-dependencies]
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "crypto"] }
+rusqlite.workspace = true
 shsh-server = { path = "../shsh-server" }
 tempfile.workspace = true
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }

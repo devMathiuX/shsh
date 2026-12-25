@@ -32,13 +32,35 @@ const A_MOMENT: Duration = Duration::from_secs(1);
 pub struct TestServer {
     pub name: String,
     folder: TempDir,
+    clock: Clock,
     /// It has its own threads, so that stopping it leaves nothing behind.
     runtime: Option<Runtime>,
 }
 
 impl TestServer {
     pub async fn start() -> Self {
+        Self::start_with(Clock::System)
+    }
+
+    /// Its time only passes with [`Self::pass`].
+    pub async fn start_with_manual_clock() -> Self {
+        Self::start_with(Clock::manual(now_ms()))
+    }
+
+    pub fn pass(&self, time: Duration) {
+        self.clock.advance(time);
+    }
+
+    /// How many rows a query counts in the database of the server.
+    pub fn count(&self, query: &str) -> u32 {
+        let path = self.folder.path().join("server.db");
+        let connection = rusqlite::Connection::open(path).unwrap();
+        connection.query_row(query, [], |row| row.get(0)).unwrap()
+    }
+
+    fn start_with(clock: Clock) -> Self {
         let mut server = Self {
+            clock,
             name: String::new(),
             folder: tempfile::tempdir().unwrap(),
             runtime: None,
@@ -84,10 +106,11 @@ impl TestServer {
             limits: Limits {
                 connections_per_ip: plenty,
                 messages_per_account: plenty,
+                frames_per_connection: plenty,
                 ..Limits::default()
             },
         };
-        let server = Server::new(config, Clock::System).unwrap();
+        let server = Server::new(config, self.clock.clone()).unwrap();
         listener.set_nonblocking(true).unwrap();
         let runtime = Runtime::new().unwrap();
         runtime.spawn(async move {

@@ -8,6 +8,7 @@ pub mod engine;
 mod error;
 pub mod identity;
 pub mod passphrase;
+pub mod privacy;
 pub mod profile;
 pub mod receiving;
 pub mod reconnect;

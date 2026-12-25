@@ -7,7 +7,7 @@ use std::collections::{HashMap, VecDeque};
 
 use shsh_proto::{
     SignedIdentity, SignedKey,
-    content::{Body, Text},
+    content::{Body, MessageId, Text},
     names::Username,
     transport::{
         ClientFrame, ClientMessage, ErrorCode, LOW_KEYS, MAX_PUBLISHED_KEYS, PROTOCOL_VERSION,
@@ -19,6 +19,7 @@ use crate::{
     Error, Result,
     contacts::Status,
     identity::{Purpose, VerifiedIdentity},
+    privacy::Deleted,
     profile::{Incoming, Outgoing, Profile},
     receiving::Received,
     verification::VerificationCode,
@@ -50,6 +51,8 @@ pub enum Event {
     },
     ContactsChanged,
     MessagesChanged(Username),
+    /// The server deleted this account. Only the local files are left.
+    AccountRemoved,
     Notice(Notice),
 }
 
@@ -74,6 +77,20 @@ pub enum Notice {
     NotDelivered(Username),
     Unreadable(Username),
     Unsupported(Username),
+    /// The contact was asked to delete something.
+    DeletionRequested(Username),
+    /// The contact could not be asked, so their copy stays.
+    DeletedOnlyHere(Username),
+    /// The client of the contact answered that it deleted what was asked.
+    DeletionConfirmed(Username),
+    /// The contact deleted a message for both.
+    MessageDeleted(Username),
+    /// The contact cleared the chat for both.
+    ChatCleared(Username),
+    /// After how many seconds the new messages of the chat expire.
+    ExpiryChanged(Username, Option<u32>),
+    TemporaryChanged(Username, bool),
+    AccountGone(Username),
     TooManyRequests,
 }
 
@@ -81,11 +98,19 @@ pub enum Notice {
 enum Waiting {
     Hello,
     Access,
-    Keys { fallback: bool },
-    Claim { username: Username, purpose: Claim },
+    Keys {
+        fallback: bool,
+    },
+    Claim {
+        username: Username,
+        purpose: Claim,
+    },
     Identity(Username),
     Delivery([u8; 16], Username),
     Ack,
+    /// The challenge to sign before deleting the account.
+    LeaveChallenge,
+    Leave,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -108,6 +133,8 @@ struct Connection {
     lookups: HashMap<Username, Vec<(u64, Incoming)>>,
     /// When the account was accepted or something last arrived.
     last_delivery_ms: u64,
+    /// Whether the server was asked to delete the account.
+    removing: bool,
 }
 
 pub struct Engine {
@@ -118,6 +145,8 @@ pub struct Engine {
     /// When it makes sense to send again, to anyone and to each contact.
     paused_until_ms: u64,
     held_until_ms: HashMap<Username, u64>,
+    /// Whether to delete the account without waiting for the contacts to be told.
+    leave_now: bool,
 }
 
 impl Engine {
@@ -129,11 +158,17 @@ impl Engine {
             events: VecDeque::new(),
             paused_until_ms: 0,
             held_until_ms: HashMap::new(),
+            leave_now: false,
         }
     }
 
     pub fn profile(&mut self) -> &mut Profile {
         &mut self.profile
+    }
+
+    /// Closes the connection and gives the profile back.
+    pub fn into_profile(self) -> Profile {
+        self.profile
     }
 
     pub fn is_online(&self) -> bool {
@@ -182,8 +217,10 @@ impl Engine {
     /// Call it every second or so, to send what had to wait.
     pub fn tick(&mut self, now_ms: u64) -> Result<()> {
         self.held_until_ms.retain(|_, until| *until > now_ms);
+        self.delete_expired(now_ms)?;
         self.replace_old_fallback_key(now_ms)?;
-        self.send_pending(now_ms)
+        self.send_pending(now_ms)?;
+        self.continue_leaving()
     }
 
     /// Processes a frame from the server. After an error, close the connection.
@@ -213,6 +250,15 @@ impl Engine {
             (Some(waiting), message) => self.handle_answer(waiting, message, now_ms)?,
         }
         self.send_pending(now_ms)?;
+        self.continue_leaving()?;
+        Ok(())
+    }
+
+    /// Call it before showing anything, besides [`Self::tick`].
+    pub fn delete_expired(&mut self, now_ms: u64) -> Result<()> {
+        for contact in self.profile.delete_expired(now_ms)? {
+            self.events.push_back(Event::MessagesChanged(contact));
+        }
         Ok(())
     }
 
@@ -241,6 +287,7 @@ impl Engine {
                 self.notify(Notice::RequestSent(username.clone()));
                 self.send_pending(now_ms)?;
             }
+            Some(Status::Gone) => self.notify(Notice::AccountGone(username.clone())),
             Some(Status::RequestSent) | None => {
                 if self.is_online() {
                     self.claim(username, Claim::Request);
@@ -263,6 +310,93 @@ impl Engine {
         self.events
             .push_back(Event::MessagesChanged(contact.clone()));
         self.send_pending(now_ms)
+    }
+
+    pub fn delete_message(
+        &mut self,
+        contact: &Username,
+        id: &MessageId,
+        now_ms: u64,
+    ) -> Result<()> {
+        let deleted = self.profile.delete_message(contact, id, now_ms)?;
+        self.report_deletion(contact, deleted, now_ms)
+    }
+
+    pub fn clear_chat(&mut self, contact: &Username, now_ms: u64) -> Result<()> {
+        let deleted = self.profile.clear_chat(contact, now_ms)?;
+        self.report_deletion(contact, deleted, now_ms)
+    }
+
+    fn report_deletion(&mut self, contact: &Username, deleted: Deleted, now_ms: u64) -> Result<()> {
+        self.events
+            .push_back(Event::MessagesChanged(contact.clone()));
+        self.notify(match deleted {
+            Deleted::Requested => Notice::DeletionRequested(contact.clone()),
+            Deleted::OnlyHere => Notice::DeletedOnlyHere(contact.clone()),
+        });
+        self.send_pending(now_ms)
+    }
+
+    /// Returns how many contacts could not be asked to do the same.
+    pub fn clear_every_chat(&mut self, now_ms: u64) -> Result<usize> {
+        let only_here = self.profile.clear_every_chat(now_ms)?;
+        for contact in self.profile.contacts()? {
+            self.events
+                .push_back(Event::MessagesChanged(contact.username));
+        }
+        self.send_pending(now_ms)?;
+        Ok(only_here)
+    }
+
+    pub fn set_expiry(&mut self, contact: &Username, secs: Option<u32>, now_ms: u64) -> Result<()> {
+        self.profile.set_expiry(contact, secs, now_ms)?;
+        self.events.push_back(Event::ContactsChanged);
+        self.notify(Notice::ExpiryChanged(contact.clone(), secs));
+        self.send_pending(now_ms)
+    }
+
+    pub fn set_temporary(&mut self, contact: &Username, enabled: bool, now_ms: u64) -> Result<()> {
+        self.profile.set_temporary(contact, enabled, now_ms)?;
+        self.events.push_back(Event::ContactsChanged);
+        self.notify(Notice::TemporaryChanged(contact.clone(), enabled));
+        self.send_pending(now_ms)
+    }
+
+    /// Tells every contact to delete their chat, and then deletes the account. It ends
+    /// with [`Event::AccountRemoved`]. If the connection is lost, it goes on later.
+    pub fn leave(&mut self, now_ms: u64) -> Result<()> {
+        self.profile.start_leaving(now_ms)?;
+        self.events.push_back(Event::ContactsChanged);
+        self.send_pending(now_ms)?;
+        self.continue_leaving()
+    }
+
+    /// Goes on with [`Self::leave`] without waiting for the contacts that are left.
+    pub fn leave_now(&mut self) -> Result<()> {
+        self.leave_now = true;
+        self.continue_leaving()
+    }
+
+    fn continue_leaving(&mut self) -> Result<()> {
+        let ready = self
+            .connection
+            .as_ref()
+            .is_some_and(|c| c.online && !c.removing);
+        if !ready || !self.profile.is_leaving()? {
+            return Ok(());
+        }
+        let told = self.profile.pending()?.iter().all(|m| !m.persistent);
+        if told || self.leave_now {
+            self.set_removing(true);
+            self.request(ClientMessage::RequestChallenge, Waiting::LeaveChallenge);
+        }
+        Ok(())
+    }
+
+    fn set_removing(&mut self, removing: bool) {
+        if let Some(connection) = &mut self.connection {
+            connection.removing = removing;
+        }
     }
 
     /// See [`Profile::confirm_code`].
@@ -364,6 +498,20 @@ impl Engine {
                 self.events.push_back(Event::MessagesChanged(recipient));
             }
             (Waiting::Ack, ServerMessage::Acked) => {}
+            (Waiting::LeaveChallenge, ServerMessage::Challenge { challenge }) => {
+                let challenge_signature = self
+                    .profile
+                    .sign_challenge(Purpose::DeleteAccount, &challenge)?;
+                self.request(
+                    ClientMessage::DeleteAccount {
+                        challenge_signature,
+                    },
+                    Waiting::Leave,
+                );
+            }
+            (Waiting::Leave, ServerMessage::AccountRemoved) => {
+                self.events.push_back(Event::AccountRemoved);
+            }
             _ => return Err(Fault::Protocol),
         }
         Ok(())
@@ -413,6 +561,8 @@ impl Engine {
                 }
             }
             Waiting::Ack => {}
+            // The next tick asks again.
+            Waiting::LeaveChallenge | Waiting::Leave => self.set_removing(false),
         }
         Ok(())
     }
@@ -634,14 +784,33 @@ impl Engine {
                     }
                     _ => {}
                 }
-                if matches!(envelope.body, Body::Text { .. } | Body::Receipt { .. }) {
-                    self.events
-                        .push_back(Event::MessagesChanged(sender.clone()));
+                self.events
+                    .push_back(Event::MessagesChanged(sender.clone()));
+                let sender = sender.clone();
+                match envelope.body {
+                    Body::DeleteMessage { .. } => self.notify(Notice::MessageDeleted(sender)),
+                    Body::ClearChat { .. } => self.notify(Notice::ChatCleared(sender)),
+                    Body::AccountDeleted { .. } => self.notify(Notice::AccountGone(sender)),
+                    Body::DeletionApplied { .. } => {
+                        self.notify(Notice::DeletionConfirmed(sender));
+                    }
+                    // What was decided may not be what this message asked for.
+                    Body::SetExpiry { .. } => {
+                        let secs = self.profile.contact(&sender)?.expires_after_secs;
+                        self.notify(Notice::ExpiryChanged(sender, secs));
+                    }
+                    Body::SetTemporary { .. } => {
+                        let enabled = self.profile.contact(&sender)?.temporary;
+                        self.notify(Notice::TemporaryChanged(sender, enabled));
+                    }
+                    _ => {}
                 }
             }
             Received::Unreadable => self.notify(Notice::Unreadable(sender.clone())),
             Received::Unsupported => self.notify(Notice::Unsupported(sender.clone())),
-            Received::Discarded => self.events.push_back(Event::ContactsChanged),
+            Received::Discarded | Received::Expired => {
+                self.events.push_back(Event::ContactsChanged)
+            }
             Received::Duplicate | Received::Stranger | Received::OtherIdentity => {}
         }
         let queue_ids = vec![queue_id];
@@ -658,7 +827,7 @@ impl Engine {
             return Ok(());
         }
         let mut next = self.next_pending(now_ms)?;
-        if next.is_none() {
+        if next.is_none() && !self.profile.is_leaving()? {
             // Receipts go last. While other messages are sent, more of them join.
             self.profile.write_receipts(now_ms)?;
             next = self.next_pending(now_ms)?;
@@ -670,7 +839,7 @@ impl Engine {
                 ClientMessage::Send {
                     delivery_id: message.delivery_id,
                     recipient: message.recipient,
-                    persistent: false,
+                    persistent: message.persistent,
                     olm_type: message.olm_type,
                     ciphertext: message.ciphertext,
                 },

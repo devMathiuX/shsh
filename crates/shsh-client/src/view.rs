@@ -12,8 +12,8 @@ use shsh_core::contacts::{Contact, Status};
 use unicode_width::UnicodeWidthStr;
 
 use crate::{
-    app::{Answer, App, Chats, Mark, Network, OpenChat, Popup, Screen, Setup, Step},
-    commands::{self, COMMANDS, Definition},
+    app::{Answer, App, Chats, Danger, Mark, Network, OpenChat, Popup, Screen, Setup, Step},
+    commands::{self, COMMANDS, Definition, show_expiry},
     input::Input,
     texts::{Language, Texts},
     wrap::wrap,
@@ -348,6 +348,36 @@ fn draw_chats(
             let title = texts.with("verify-title", "name", contact.as_str());
             draw_verify(frame, inner, texts, theme, &title, &code.to_string());
         }
+        Some(Popup::Clear(contact)) => {
+            let title = texts.with("clear-title", "name", contact.as_str());
+            let text = ["clear-explanation", "confirm-keys"];
+            draw_question(frame, inner, texts, theme, &title, &text);
+        }
+        Some(Popup::Danger {
+            what,
+            password,
+            input,
+        }) => draw_danger(
+            frame,
+            inner,
+            texts,
+            theme,
+            (*what, password.is_none(), input),
+        ),
+        Some(Popup::LeaveOffline) => {
+            let title = texts.get("danger-account-title");
+            let text = ["leave-offline", "confirm-keys"];
+            draw_question(frame, inner, texts, theme, &title, &text);
+        }
+        Some(Popup::Leaving) => {
+            let title = texts.get("danger-account-title");
+            let text = if chats.network == Network::Online {
+                ["leaving-online", "leaving-online-keys"]
+            } else {
+                ["leaving-offline", "leaving-offline-keys"]
+            };
+            draw_question(frame, inner, texts, theme, &title, &text);
+        }
         None => {}
     }
 }
@@ -387,7 +417,7 @@ fn contact_row(contact: &Contact, selected: bool, theme: Theme) -> Line<'static>
         Status::KeyChanged => ("⚠", theme.warning()),
         Status::RequestReceived => ("?", theme.accent()),
         Status::RequestSent => ("…", theme.quiet()),
-        Status::Blocked | Status::Rejected => ("×", theme.quiet()),
+        Status::Blocked | Status::Rejected | Status::Gone => ("×", theme.quiet()),
         Status::Accepted if contact.verified => ("✓", theme.good()),
         Status::Accepted => (" ", Style::new()),
     };
@@ -421,8 +451,13 @@ fn draw_chat(frame: &mut Frame, area: Rect, texts: &Texts, theme: Theme, chat: &
         Span::raw("  "),
         Span::styled(texts.get(mark), style),
     ]);
-    let status = match contact.status {
+    let mut status = match contact.status {
         Status::Accepted => Vec::new(),
+        Status::Gone => lines(
+            &texts.with("chat-gone", "name", name),
+            area.width,
+            theme.quiet(),
+        ),
         Status::RequestSent => lines(
             &texts.with("chat-request-sent", "name", name),
             area.width,
@@ -460,6 +495,25 @@ fn draw_chat(frame: &mut Frame, area: Rect, texts: &Texts, theme: Theme, chat: &
             warning
         }
     };
+    let can_continue = contact.status != Status::Gone;
+    if let Some(secs) = contact.expires_after_secs
+        && can_continue
+    {
+        let text = texts.with("chat-expiry", "time", &show_expiry(secs));
+        status.extend(lines(&text, area.width, theme.accent()));
+    }
+    if contact.temporary && can_continue {
+        status.extend(lines(
+            &texts.get("chat-temporary"),
+            area.width,
+            theme.accent(),
+        ));
+    }
+    if contact.unconfirmed_deletions > 0 {
+        let count = contact.unconfirmed_deletions.to_string();
+        let text = texts.with("chat-unconfirmed", "count", &count);
+        status.extend(lines(&text, area.width, theme.quiet()));
+    }
     let [header_area, status_area, messages_area] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(height(&status)),
@@ -492,10 +546,11 @@ fn draw_chat(frame: &mut Frame, area: Rect, texts: &Texts, theme: Theme, chat: &
 fn message_rows(chat: &OpenChat, texts: &Texts, theme: Theme, width: u16) -> Vec<Line<'static>> {
     let me = texts.get("chat-me");
     let author_width = me.width().max(chat.contact.username.as_str().width());
-    let digits = chat.messages.len().to_string().len();
+    let last = chat.messages.last().map_or(0, |message| message.number);
+    let digits = last.to_string().len();
     let mut rows = Vec::new();
     let mut last_day: Option<Date> = None;
-    for (index, message) in chat.messages.iter().enumerate() {
+    for message in &chat.messages {
         let time = local_time(message.sent_at_ms);
         if let Some(time) = &time
             && last_day != Some(time.date())
@@ -511,7 +566,7 @@ fn message_rows(chat: &OpenChat, texts: &Texts, theme: Theme, width: u16) -> Vec
         } else {
             chat.contact.username.as_str()
         };
-        let number = format!("{:>digits$} ", index + 1);
+        let number = format!("{:>digits$} ", message.number);
         let clock = time.map_or_else(|| "--:-- ".into(), |t| t.strftime("%H:%M ").to_string());
         let author_style = if message.mark.is_some() {
             theme.accent()
@@ -639,7 +694,9 @@ fn draw_menu(
 fn usage(command: &Definition, texts: &Texts) -> String {
     let name = command.name(texts.language());
     match command.argument {
-        Some(id @ ("argument-user" | "argument-minutes")) => format!("{name} <{}>", texts.get(id)),
+        Some(id @ ("argument-user" | "argument-minutes" | "argument-time")) => {
+            format!("{name} <{}>", texts.get(id))
+        }
         Some(argument) => format!("{name} <{argument}>"),
         None => name.to_owned(),
     }
@@ -687,6 +744,51 @@ fn draw_verify(
     content.push(Line::default());
     content.extend(lines(&texts.get("verify-keys"), width, theme.quiet()));
     draw_popup(frame, area, theme, title, content);
+}
+
+/// An explanation and the keys that answer it.
+fn draw_question(
+    frame: &mut Frame,
+    area: Rect,
+    texts: &Texts,
+    theme: Theme,
+    title: &str,
+    [explanation, keys]: &[&str; 2],
+) {
+    let width = popup_width(area);
+    let mut content = lines(&texts.get(explanation), width, Style::new());
+    content.push(Line::default());
+    content.extend(lines(&texts.get(keys), width, theme.quiet()));
+    draw_popup(frame, area, theme, title, content);
+}
+
+fn draw_danger(
+    frame: &mut Frame,
+    area: Rect,
+    texts: &Texts,
+    theme: Theme,
+    (what, asks_password, input): (Danger, bool, &Input),
+) {
+    let (title, explanation) = match what {
+        Danger::DeleteAll => ("danger-all-title", "danger-all"),
+        Danger::DeleteAccount => ("danger-account-title", "danger-account"),
+    };
+    let width = popup_width(area);
+    let mut content = lines(&texts.get(explanation), width, theme.warning());
+    content.push(Line::default());
+    let columns = usize::from(width).saturating_sub(PROMPT.len() + 1);
+    let (question, (typed, _)) = if asks_password {
+        (texts.get("unlock-password"), input.visible_hidden(columns))
+    } else {
+        let word = texts.get("danger-word");
+        let question = texts.with("danger-type-word", "word", &word);
+        (question, input.visible(columns))
+    };
+    content.extend(lines(&question, width, BOLD));
+    content.push(Line::from(format!("{PROMPT}{typed}▏")));
+    content.push(Line::default());
+    content.extend(lines(&texts.get("danger-keys"), width, theme.quiet()));
+    draw_popup(frame, area, theme, &texts.get(title), content);
 }
 
 /// The columns for the text of a popup.

@@ -5,6 +5,7 @@ use shsh_proto::{content::Body, names::Username};
 use crate::{
     Error, Result,
     identity::{VerifiedIdentity, VerifiedKey},
+    privacy::Shared,
     profile::{Incoming, Outgoing, Profile, add_session, send},
     session::{self, StoredSession},
     store::ContactRecord,
@@ -27,6 +28,12 @@ pub struct Contact {
     pub unread: u32,
     /// Messages discarded because they came with a different identity.
     pub discarded: u32,
+    /// Deletions that the contact did not confirm.
+    pub unconfirmed_deletions: usize,
+    /// After how many seconds new messages expire.
+    pub expires_after_secs: Option<u32>,
+    /// Whether new messages stay only in memory.
+    pub temporary: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,10 +45,15 @@ pub enum Status {
     Blocked,
     /// The server gave another identity. Nothing is sent until the code is compared.
     KeyChanged,
+    /// They deleted their account.
+    Gone,
 }
 
 impl ContactRecord {
     pub(crate) fn status(&self) -> Status {
+        if self.gone {
+            return Status::Gone;
+        }
         if self.blocked {
             return Status::Blocked;
         }
@@ -77,6 +89,14 @@ impl ContactRecord {
             receipts_due: Vec::new(),
             needs_reset: false,
             last_reset_ms: None,
+            gone: false,
+            last_received_seq: 0,
+            cleared_up_to: 0,
+            last_number: 0,
+            orders: Vec::new(),
+            confirmations_due: Vec::new(),
+            expiry: Shared::default(),
+            temporary: Shared::default(),
         }
     }
 }
@@ -89,21 +109,35 @@ impl From<ContactRecord> for Contact {
             verified: record.verified,
             unread: record.unread,
             discarded: record.discarded,
+            unconfirmed_deletions: record.orders.len(),
+            expires_after_secs: record.expiry.value,
+            temporary: record.temporary.value,
         }
     }
 }
 
 impl Profile {
     pub fn contacts(&mut self) -> Result<Vec<Contact>> {
-        self.store.transaction(|records| {
-            let contacts = records.contacts()?;
-            Ok(contacts.into_iter().map(|(_, c)| c.into()).collect())
-        })
+        let contacts = self.store.transaction(|records| records.contacts())?;
+        Ok(contacts
+            .into_iter()
+            .map(|(_, record)| self.describe(record))
+            .collect())
     }
 
     pub fn contact(&mut self, username: &Username) -> Result<Contact> {
-        self.store
-            .transaction(|records| Ok(records.contact(username)?.1.into()))
+        let (_, record) = self
+            .store
+            .transaction(|records| records.contact(username))?;
+        Ok(self.describe(record))
+    }
+
+    fn describe(&self, record: ContactRecord) -> Contact {
+        let mut contact = Contact::from(record);
+        if let Some(temporary) = self.temporary.get(&contact.username) {
+            contact.unread = contact.unread.saturating_add(temporary.unread);
+        }
+        contact
     }
 
     /// Pins the first identity seen for a contact.
@@ -204,7 +238,8 @@ impl Profile {
             // Otherwise the session that failed would still be the one to send with.
             stored.mark_received(contact.session_clock);
             add_session(records, id, &stored)?;
-            send(records, me, (id, &mut contact), Body::SessionReset, now_ms)
+            let body = Body::SessionReset;
+            Ok(send(records, me, (id, &mut contact), body, now_ms)?.outgoing)
         })
     }
 
@@ -246,10 +281,10 @@ impl Profile {
             if contact.changed_keys.is_some() {
                 return Err(Error::IdentityChanged);
             }
-            if contact.blocked {
+            if contact.blocked || contact.gone {
                 return Err(Error::NotAllowed);
             }
-            send(records, me, (id, &mut contact), body, now_ms)
+            Ok(send(records, me, (id, &mut contact), body, now_ms)?.outgoing)
         })
     }
 
@@ -273,6 +308,9 @@ impl Profile {
     }
 
     pub fn mark_read(&mut self, contact: &Username) -> Result<()> {
+        if let Some(temporary) = self.temporary.get_mut(contact) {
+            temporary.unread = 0;
+        }
         self.change_contact(contact, |contact| {
             contact.unread = 0;
             Ok(())
@@ -301,6 +339,12 @@ impl Profile {
                 && keys != contact.keys
             {
                 contact.keys = keys;
+                // Whoever has the new keys starts counting again.
+                contact.last_received_seq = 0;
+                contact.cleared_up_to = 0;
+                contact.orders.clear();
+                contact.confirmations_due.clear();
+                contact.receipts_due.clear();
                 records.delete_sessions(id)?;
             }
             contact.verified = true;

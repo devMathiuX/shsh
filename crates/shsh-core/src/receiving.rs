@@ -12,7 +12,8 @@ use crate::{
     Error, Result,
     contacts::{Introduction, MAX_REQUESTS, Status},
     identity::VerifiedIdentity,
-    profile::{Incoming, Profile, add_session, send},
+    privacy::obey,
+    profile::{Incoming, Profile, add_session, expiry, send},
     session::{self, StoredSession},
     store::{ContactRecord, Delivery, MessageRecord, Records},
 };
@@ -28,6 +29,8 @@ pub enum Received {
     Unsupported,
     /// It was discarded because this contact cannot write now.
     Discarded,
+    /// Its time was over before it arrived.
+    Expired,
     /// Not processed yet. It needs [`Profile::receive_from_stranger`].
     Stranger,
     /// Not processed yet. It came with an identity that is not the pinned one, so ask
@@ -41,13 +44,50 @@ impl Profile {
     /// An error means a local problem: the delivery must not be acknowledged.
     pub fn receive(&mut self, incoming: &Incoming, now_ms: u64) -> Result<Received> {
         let me = (&self.username, &self.keys);
-        self.store.transaction(|records| {
+        let mut temporary = None;
+        let received = self.store.transaction(|records| {
             let (id, contact) = match records.contact(&incoming.sender) {
                 Err(Error::UnknownContact) => return Ok(Received::Stranger),
                 found => found?,
             };
-            receive(records, me, (id, contact), incoming, now_ms)
-        })
+            let contact = (id, contact);
+            receive(records, me, contact, incoming, now_ms, &mut temporary)
+        })?;
+        if let Received::New(envelope) = &received {
+            self.update_memory(envelope, temporary, now_ms);
+        }
+        Ok(received)
+    }
+
+    /// Does with the temporary messages what was already done with the saved ones.
+    fn update_memory(
+        &mut self,
+        envelope: &Envelope,
+        temporary: Option<MessageRecord>,
+        now_ms: u64,
+    ) {
+        let sender = &envelope.sender;
+        match &envelope.body {
+            Body::Text {
+                expires_after_secs, ..
+            } => {
+                let from = envelope.sent_at_ms.min(now_ms);
+                self.note_expiry(expires_after_secs.map(|secs| expiry(from, secs)));
+                if let Some(message) = temporary {
+                    self.keep_temporary(sender, envelope.message_id, message);
+                }
+            }
+            Body::Receipt { message_ids } => {
+                if let Some(temporary) = self.temporary.get_mut(sender) {
+                    for (id, message) in &mut temporary.messages {
+                        if message.delivery.is_some() && message_ids.contains(id) {
+                            message.delivery = Some(Delivery::Delivered);
+                        }
+                    }
+                }
+            }
+            body => self.obey_in_memory(sender, body),
+        }
     }
 
     /// Handles the first delivery of someone unknown, given the identity that the server
@@ -77,7 +117,7 @@ impl Profile {
 
             records.insert_contact(&ContactRecord::new(identity, Introduction::RequestReceived))?;
             let contact = records.contact(&incoming.sender)?;
-            match receive(records, me, contact, incoming, now_ms)? {
+            match receive(records, me, contact, incoming, now_ms, &mut None)? {
                 Received::New(envelope) => Ok(Received::New(envelope)),
                 // The error undoes everything, including the new contact.
                 _ => Err(Error::NotAllowed),
@@ -96,6 +136,7 @@ fn receive(
     (contact_id, mut contact): (i64, ContactRecord),
     incoming: &Incoming,
     now_ms: u64,
+    temporary: &mut Option<MessageRecord>,
 ) -> Result<Received> {
     if records.is_delivery_seen(contact_id, &incoming.delivery_id)? {
         return Ok(Received::Duplicate);
@@ -170,7 +211,11 @@ fn receive(
 
     records.mark_delivery_seen(contact_id, &incoming.delivery_id)?;
     let result = match envelope {
-        Ok(envelope) => apply(records, me, (contact_id, &mut contact), envelope, now_ms)?,
+        Ok(envelope) => {
+            contact.last_received_seq = contact.last_received_seq.max(envelope.seq);
+            let from = (contact_id, &mut contact);
+            apply(records, me, from, envelope, now_ms, temporary)?
+        }
         Err(result) => result,
     };
     records.save_contact(contact_id, &contact)?;
@@ -184,7 +229,11 @@ fn apply(
     (contact_id, contact): (i64, &mut ContactRecord),
     envelope: Envelope,
     now_ms: u64,
+    temporary: &mut Option<MessageRecord>,
 ) -> Result<Received> {
+    if matches!(envelope.body, Body::Text { .. }) && envelope.seq <= contact.cleared_up_to {
+        return Ok(Received::Discarded);
+    }
     match (contact.status(), &envelope.body) {
         (Status::Accepted, Body::ContactRequest) => {
             // They did not get the first answer.
@@ -199,8 +248,11 @@ fn apply(
             contact.introduction = Introduction::Accepted;
         }
         (Status::RequestReceived, Body::ContactRequest) => {}
-        // Blocking someone does not change what they already had.
-        (Status::Blocked, Body::Receipt { .. }) => {}
+        // Neither blocking someone nor what the server says about their identity changes
+        // what happens to older messages. Only the pinned identity gets this far.
+        (Status::Blocked | Status::KeyChanged, body)
+            if body.is_persistent()
+                || matches!(body, Body::Receipt { .. } | Body::DeletionApplied { .. }) => {}
         _ => return Ok(Received::Discarded),
     }
 
@@ -216,26 +268,38 @@ fn apply(
                 }
             }
         }
-        _ => {}
+        body => {
+            obey(records, (contact_id, contact), body, envelope.message_id)?;
+        }
     }
 
     if let Body::Text {
         text,
-        temporary: false,
-        ..
+        expires_after_secs,
+        temporary: only_in_memory,
     } = &envelope.body
     {
-        contact.unread = contact.unread.saturating_add(1);
-        records.insert_message(
-            contact_id,
-            &envelope.message_id,
-            &MessageRecord {
-                delivery: None,
-                seq: envelope.seq,
-                sent_at_ms: envelope.sent_at_ms,
-                text: text.clone(),
-            },
-        )?;
+        // A sender whose clock is ahead must not make the message last longer.
+        let from = envelope.sent_at_ms.min(now_ms);
+        let expires_at_ms = expires_after_secs.map(|secs| expiry(from, secs));
+        if expires_at_ms.is_some_and(|at| at <= now_ms) {
+            return Ok(Received::Expired);
+        }
+        contact.last_number += 1;
+        let message = MessageRecord {
+            number: contact.last_number,
+            delivery: None,
+            seq: envelope.seq,
+            sent_at_ms: envelope.sent_at_ms,
+            expires_at_ms,
+            text: text.clone(),
+        };
+        if *only_in_memory {
+            *temporary = Some(message);
+        } else {
+            contact.unread = contact.unread.saturating_add(1);
+            records.insert_message(contact_id, &envelope.message_id, &message)?;
+        }
     }
     Ok(Received::New(envelope))
 }

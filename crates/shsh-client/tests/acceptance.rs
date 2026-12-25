@@ -66,11 +66,12 @@ async fn the_interface_can_be_used_in_both_sizes() {
 
         ana.type_text("/");
         let menu = ana.screen();
-        assert!(
-            menu.contains("/agregar") && menu.contains("/salir"),
-            "{menu}"
-        );
+        assert!(menu.contains("/agregar"), "{menu}");
         print!("{menu}");
+        // The last one, even if the list does not fit.
+        ana.press(KeyCode::Up);
+        let menu = ana.screen();
+        assert!(menu.contains("> /salir"), "{menu}");
         ana.press(KeyCode::Esc);
 
         ana.write("/ayuda");

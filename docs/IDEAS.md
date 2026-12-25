@@ -11,3 +11,4 @@ Cada idea necesita una decisión antes de entrar en una fase.
 | Registro público y verificable de claves | Ayudaría a detectar un servidor que entrega claves falsas |
 | Conservar una copia propia antes de un borrado ajeno | Ayudaría en casos de acoso, pero contradice el borrado para ambos |
 | Llave física, como YubiKey, para abrir la aplicación | Sería más fuerte que una contraseña, como opción adicional |
+| Quitar de la lista un contacto que eliminó su cuenta | Hoy queda en la lista, vacío, porque la especificación no incluye un comando para quitar contactos |
