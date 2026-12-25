@@ -57,7 +57,7 @@ Next to your messages, `✓` means that the server has it and `✓✓` that it r
 
 **How do I update it?** Close it and repeat the installation steps in the same folder. On Windows, delete `shsh.exe` first. Your data is kept elsewhere and is not touched.
 
-**How do I uninstall it?** Use `/delete-account`, which deletes the account and the data, and then delete the program. Your username cannot be used again.
+**How do I uninstall it?** Use `/delete-account`, which deletes the account and the data, and then delete the program. Your username cannot be used again. Messages you already sent that are still on their way can arrive anyway, until they are read or 7 days pass.
 
 ## Commands
 
@@ -83,7 +83,7 @@ All of them work in both languages. `/` opens the menu.
 
 ## How it works
 
-This is how a message will travel in the first version:
+This is how a message travels:
 
 ```mermaid
 flowchart LR
@@ -94,7 +94,7 @@ flowchart LR
 ```
 
 - **Messages** are encrypted on your device with Olm, the double ratchet protocol, through [`vodozemac`](https://github.com/matrix-org/vodozemac). The private keys never leave it.
-- **Mailboxes** will take the place of names in the first version. Each conversation will use two, one per person, without telling the server whose they are. The username will be only for finding each other the first time.
+- **Mailboxes** take the place of names. Each conversation uses two, one per person, and the server is not told whose they are. The username is only for finding each other the first time.
 - **Tor** is inside the program, through [`arti-client`](https://docs.rs/arti-client), and hides your IP address from the server.
 - **The server** keeps the encrypted messages until the other person receives them, or for 7 days.
 - **Your device** keeps the chats encrypted with XChaCha20-Poly1305. Your password protects the key through Argon2id.
@@ -110,9 +110,9 @@ To know more, in Spanish: [threat model](docs/THREAT_MODEL.md), [protocol](docs/
 
 ## Security limits
 
-This is what the server will see in the first version:
+This is what the server sees:
 
-| Data | Will it see it? |
+| Data | Does it see it? |
 |---|---|
 | Content of the messages | No |
 | Your IP address | No, only the Tor exit |
@@ -136,7 +136,7 @@ If you find a security flaw, follow the steps in [`SECURITY.md`](SECURITY.md).
 
 ## Build from source
 
-Today's code already uses Tor, but not the mailboxes yet: the server sees which account writes to which.
+A full chat over Tor against a published server has not been tested yet.
 
 You need [Rust](https://rustup.rs) and a C compiler.
 

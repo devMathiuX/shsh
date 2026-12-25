@@ -57,7 +57,7 @@ Junto a tus mensajes, `✓` significa que el servidor lo tiene y `✓✓` que ll
 
 **¿Cómo lo actualizo?** Cerralo y repetí los pasos de instalación en la misma carpeta. En Windows, borrá antes `shsh.exe`. Tus datos están aparte y no se tocan.
 
-**¿Cómo lo desinstalo?** Usá `/eliminar-cuenta`, que borra la cuenta y los datos, y después borrá el programa. Tu nombre de usuario no se puede volver a usar.
+**¿Cómo lo desinstalo?** Usá `/eliminar-cuenta`, que borra la cuenta y los datos, y después borrá el programa. Tu nombre de usuario no se puede volver a usar. Los mensajes que ya enviaste y siguen en camino pueden llegar igual, hasta que se lean o pasen 7 días.
 
 ## Comandos
 
@@ -83,7 +83,7 @@ Todos funcionan en los dos idiomas. `/` abre el menú.
 
 ## Cómo funciona
 
-Así va a viajar un mensaje en la primera versión:
+Así viaja un mensaje:
 
 ```mermaid
 flowchart LR
@@ -94,7 +94,7 @@ flowchart LR
 ```
 
 - **Los mensajes** se cifran en tu equipo con Olm, el protocolo de doble trinquete, mediante [`vodozemac`](https://github.com/matrix-org/vodozemac). Las claves privadas nunca salen de ahí.
-- **Los buzones** van a reemplazar a los nombres en la primera versión. Cada conversación usará dos, uno por persona, sin decirle al servidor de quién son. El nombre de usuario servirá solo para encontrarse la primera vez.
+- **Los buzones** reemplazan a los nombres. Cada conversación usa dos, uno por persona, y el servidor no recibe de quién son. El nombre de usuario sirve solo para encontrarse la primera vez.
 - **Tor** va dentro del programa, mediante [`arti-client`](https://docs.rs/arti-client), y oculta tu dirección IP al servidor.
 - **El servidor** guarda los mensajes cifrados hasta que la otra persona los recibe, o 7 días.
 - **Tu equipo** guarda los chats cifrados con XChaCha20-Poly1305. La clave se protege con tu contraseña mediante Argon2id.
@@ -110,9 +110,9 @@ Para saber más: [modelo de amenazas](docs/THREAT_MODEL.md), [protocolo](docs/PR
 
 ## Límites de seguridad
 
-Esto es lo que va a ver el servidor en la primera versión:
+Esto es lo que ve el servidor:
 
-| Dato | ¿Lo va a ver? |
+| Dato | ¿Lo ve? |
 |---|---|
 | Contenido de los mensajes | No |
 | Tu dirección IP | No, solo la salida de Tor |
@@ -136,7 +136,7 @@ Si encontrás una falla de seguridad, seguí los pasos de [`SECURITY.md`](SECURI
 
 ## Compilar desde el código
 
-El código de hoy ya usa Tor, pero todavía no los buzones: el servidor ve qué cuenta le escribe a cuál.
+Todavía no se probó un chat completo por Tor contra un servidor publicado.
 
 Hace falta [Rust](https://rustup.rs) y un compilador de C.
 
