@@ -1,9 +1,13 @@
+#![allow(dead_code, reason = "each test file uses a different part")]
+
 use std::path::PathBuf;
 
 use secrecy::SecretString;
 use shsh_core::{
+    contacts::Introduction,
     identity::{VerifiedIdentity, VerifiedKey},
-    profile::{Incoming, Outgoing, Profile, Received},
+    profile::{Incoming, Outgoing, Profile},
+    receiving::Received,
 };
 use shsh_proto::{
     SignedKey,
@@ -12,6 +16,7 @@ use shsh_proto::{
 };
 use tempfile::TempDir;
 
+pub const NOW: u64 = 1_700_000_000_000;
 pub const PASSWORD: &str = "una clave de prueba";
 
 pub struct Person {
@@ -74,12 +79,14 @@ impl Person {
 
     pub fn send(&mut self, to: &Person, text: &str) -> Outgoing {
         self.profile()
-            .send_text(&to.name, text.into(), 1_700_000_000_000)
+            .send_text(&to.name, text.into(), NOW)
             .unwrap()
     }
 
     pub fn receive(&mut self, from: &Person, message: &Outgoing) -> Received {
-        self.profile().receive(&deliver(from, message)).unwrap()
+        self.profile()
+            .receive(&deliver(from, message), NOW)
+            .unwrap()
     }
 
     pub fn texts(&mut self, contact: &Person) -> Vec<String> {
@@ -114,8 +121,12 @@ pub fn text_of(received: &Received) -> &str {
 /// Two people who pinned each other. Ana has a session ready to write to Beto.
 pub fn ana_and_beto() -> (Person, Person) {
     let (mut ana, mut beto) = (Person::new("ana"), Person::new("beto"));
-    ana.profile().pin_contact(&beto.identity()).unwrap();
-    beto.profile().pin_contact(&ana.identity()).unwrap();
+    ana.profile()
+        .pin_contact(&beto.identity(), Introduction::Accepted)
+        .unwrap();
+    beto.profile()
+        .pin_contact(&ana.identity(), Introduction::Accepted)
+        .unwrap();
     let key = beto.one_time_key();
     ana.profile().start_session(&beto.name, &key).unwrap();
     (ana, beto)

@@ -1,0 +1,276 @@
+//! Who can write to this account, and with which identity.
+
+use shsh_proto::{content::Body, names::Username};
+
+use crate::{
+    Error, Result,
+    identity::{VerifiedIdentity, VerifiedKey},
+    profile::{Outgoing, Profile, add_session, send},
+    session::{self, StoredSession},
+    store::ContactRecord,
+    verification::VerificationCode,
+};
+
+pub use crate::store::Introduction;
+
+/// Requests that can wait for an answer. The ones that come after are discarded.
+pub const MAX_REQUESTS: usize = 100;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Contact {
+    pub username: Username,
+    pub status: Status,
+    pub verified: bool,
+    pub unread: u32,
+    /// Messages discarded because they came with a different identity.
+    pub discarded: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    RequestSent,
+    RequestReceived,
+    Accepted,
+    Rejected,
+    Blocked,
+    /// The server gave another identity. Nothing is sent until the code is compared.
+    KeyChanged,
+}
+
+impl ContactRecord {
+    pub(crate) fn status(&self) -> Status {
+        if self.blocked {
+            return Status::Blocked;
+        }
+        match self.introduction {
+            Introduction::Rejected => Status::Rejected,
+            _ if self.changed_keys.is_some() => Status::KeyChanged,
+            Introduction::RequestSent => Status::RequestSent,
+            Introduction::RequestReceived => Status::RequestReceived,
+            Introduction::Accepted => Status::Accepted,
+        }
+    }
+
+    pub(crate) fn check_can_write(&self) -> Result<()> {
+        match self.status() {
+            Status::Accepted => Ok(()),
+            Status::KeyChanged => Err(Error::IdentityChanged),
+            _ => Err(Error::NotAllowed),
+        }
+    }
+
+    pub(crate) fn new(identity: &VerifiedIdentity, introduction: Introduction) -> Self {
+        Self {
+            username: identity.username().clone(),
+            keys: *identity.keys(),
+            introduction,
+            blocked: false,
+            verified: false,
+            changed_keys: None,
+            discarded: 0,
+            unread: 0,
+            last_sent_seq: 0,
+            session_clock: 0,
+        }
+    }
+}
+
+impl From<ContactRecord> for Contact {
+    fn from(record: ContactRecord) -> Self {
+        Self {
+            status: record.status(),
+            username: record.username,
+            verified: record.verified,
+            unread: record.unread,
+            discarded: record.discarded,
+        }
+    }
+}
+
+impl Profile {
+    pub fn contacts(&mut self) -> Result<Vec<Contact>> {
+        self.store.transaction(|records| {
+            let contacts = records.contacts()?;
+            Ok(contacts.into_iter().map(|(_, c)| c.into()).collect())
+        })
+    }
+
+    pub fn contact(&mut self, username: &Username) -> Result<Contact> {
+        self.store
+            .transaction(|records| Ok(records.contact(username)?.1.into()))
+    }
+
+    /// Pins the first identity seen for a contact.
+    ///
+    /// Pinning the same one again does nothing. A different one is an error and leaves
+    /// the pinned identity as it was.
+    pub fn pin_contact(
+        &mut self,
+        identity: &VerifiedIdentity,
+        introduction: Introduction,
+    ) -> Result<()> {
+        self.store
+            .transaction(|records| match records.contact(identity.username()) {
+                Ok((_, contact)) if contact.keys == *identity.keys() => Ok(()),
+                Ok(_) => Err(Error::IdentityChanged),
+                Err(Error::UnknownContact) => {
+                    records.insert_contact(&ContactRecord::new(identity, introduction))
+                }
+                Err(error) => Err(error),
+            })
+    }
+
+    /// Notes the identity that the server gives for a contact now.
+    ///
+    /// Returns whether it differs from the pinned one. If so, sending is blocked until
+    /// someone compares the new code. Nothing here ever accepts the change.
+    pub fn observe_identity(&mut self, identity: &VerifiedIdentity) -> Result<bool> {
+        self.store.transaction(|records| {
+            let (id, mut contact) = records.contact(identity.username())?;
+            let differs = contact.keys != *identity.keys();
+            if !differs && contact.changed_keys.is_none() {
+                return Ok(false);
+            }
+            contact.changed_keys = Some(*identity.keys());
+            contact.verified = false;
+            records.save_contact(id, &contact)?;
+            Ok(differs)
+        })
+    }
+
+    /// Starts a session with a key that the contact published.
+    pub fn start_session(&mut self, contact: &Username, key: &VerifiedKey) -> Result<()> {
+        self.store.transaction(|records| {
+            let (id, mut contact) = records.contact(contact)?;
+            if contact.keys != key.owner {
+                return Err(Error::IdentityChanged);
+            }
+            let session = session::start(&records.account()?.account, key)?;
+            contact.session_clock += 1;
+            let stored = StoredSession::new(session, contact.session_clock);
+            add_session(records, id, &stored)?;
+            records.save_contact(id, &contact)
+        })
+    }
+
+    /// Adds someone new and prepares the request to talk to them.
+    pub fn request_contact(
+        &mut self,
+        identity: &VerifiedIdentity,
+        key: &VerifiedKey,
+        now_ms: u64,
+    ) -> Result<Outgoing> {
+        self.pin_contact(identity, Introduction::RequestSent)?;
+        self.start_session(identity.username(), key)?;
+        self.repeat_request(identity.username(), now_ms)
+    }
+
+    /// Sends the request again, in case the first one expired without an answer.
+    pub fn repeat_request(&mut self, contact: &Username, now_ms: u64) -> Result<Outgoing> {
+        self.introduce(contact, Introduction::RequestSent, now_ms)
+    }
+
+    /// Accepts a request, even one that was rejected before.
+    pub fn accept_contact(&mut self, contact: &Username, now_ms: u64) -> Result<Outgoing> {
+        self.introduce(contact, Introduction::Accepted, now_ms)
+    }
+
+    fn introduce(&mut self, contact: &Username, to: Introduction, now_ms: u64) -> Result<Outgoing> {
+        let me = (&self.username, &self.keys);
+        self.store.transaction(|records| {
+            let (id, mut contact) = records.contact(contact)?;
+            let body = match (contact.introduction, to) {
+                (Introduction::RequestSent, Introduction::RequestSent) => Body::ContactRequest,
+                (
+                    Introduction::RequestReceived | Introduction::Rejected,
+                    Introduction::Accepted,
+                ) => Body::ContactAccept,
+                _ => return Err(Error::NotAllowed),
+            };
+            contact.introduction = to;
+            if contact.changed_keys.is_some() {
+                return Err(Error::IdentityChanged);
+            }
+            if contact.blocked {
+                return Err(Error::NotAllowed);
+            }
+            send(records, me, (id, &mut contact), body, now_ms)
+        })
+    }
+
+    /// The other person is not told.
+    pub fn reject_contact(&mut self, contact: &Username) -> Result<()> {
+        self.change_contact(contact, |contact| {
+            if contact.introduction != Introduction::RequestReceived {
+                return Err(Error::NotAllowed);
+            }
+            contact.introduction = Introduction::Rejected;
+            Ok(())
+        })
+    }
+
+    /// The other person is not told.
+    pub fn set_blocked(&mut self, contact: &Username, blocked: bool) -> Result<()> {
+        self.change_contact(contact, |contact| {
+            contact.blocked = blocked;
+            Ok(())
+        })
+    }
+
+    pub fn mark_read(&mut self, contact: &Username) -> Result<()> {
+        self.change_contact(contact, |contact| {
+            contact.unread = 0;
+            Ok(())
+        })
+    }
+
+    /// The code to compare with the contact. If their identity changed, it is the code of
+    /// the new one, because comparing it is the only way to accept it.
+    pub fn verification_code(&mut self, contact: &Username) -> Result<VerificationCode> {
+        let (_, contact) = self.store.transaction(|records| records.contact(contact))?;
+        let keys = contact.changed_keys.unwrap_or(contact.keys);
+        VerificationCode::new((&self.username, &self.keys), (&contact.username, &keys))
+    }
+
+    /// Call it only when a person says that both devices show `code`.
+    ///
+    /// If the identity had changed, the new one gets pinned and the old sessions are
+    /// deleted. The code makes sure it is still the identity that was compared.
+    pub fn confirm_code(&mut self, contact: &Username, code: &VerificationCode) -> Result<()> {
+        if self.verification_code(contact)? != *code {
+            return Err(Error::IdentityChanged);
+        }
+        self.store.transaction(|records| {
+            let (id, mut contact) = records.contact(contact)?;
+            if let Some(keys) = contact.changed_keys.take()
+                && keys != contact.keys
+            {
+                contact.keys = keys;
+                records.delete_sessions(id)?;
+            }
+            contact.verified = true;
+            contact.discarded = 0;
+            records.save_contact(id, &contact)
+        })
+    }
+
+    /// Whether writing to the contact needs a new session first.
+    pub fn needs_session(&mut self, contact: &Username) -> Result<bool> {
+        self.store.transaction(|records| {
+            let (id, _) = records.contact(contact)?;
+            Ok(records.sessions(id)?.is_empty())
+        })
+    }
+
+    fn change_contact(
+        &mut self,
+        contact: &Username,
+        change: impl FnOnce(&mut ContactRecord) -> Result<()>,
+    ) -> Result<()> {
+        self.store.transaction(|records| {
+            let (id, mut contact) = records.contact(contact)?;
+            change(&mut contact)?;
+            records.save_contact(id, &contact)
+        })
+    }
+}

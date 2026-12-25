@@ -5,8 +5,10 @@ use std::{path::PathBuf, time::Duration};
 
 use futures_util::{SinkExt, StreamExt};
 use shsh_core::{
+    contacts::Introduction,
     identity::{Purpose, VerifiedIdentity},
-    profile::{Incoming, Outgoing, Profile, Received},
+    profile::{Incoming, Outgoing, Profile},
+    receiving::Received,
 };
 use shsh_proto::{
     KeyKind, SignedIdentity, SignedKey,
@@ -308,7 +310,7 @@ impl Client {
             .ask(ClientMessage::PublishKeys { one_time, fallback })
             .await;
         assert!(matches!(answer, ServerMessage::KeysPublished { .. }));
-        self.profile.confirm_fallback_key().unwrap();
+        self.profile.confirm_fallback_key(0).unwrap();
     }
 
     pub async fn log_in(&mut self, server: &TestServer) {
@@ -335,7 +337,9 @@ impl Client {
     pub async fn add(&mut self, username: &Username) {
         let (identity, key) = self.claim(username).await;
         let identity = VerifiedIdentity::check(&identity, &server_name()).unwrap();
-        self.profile.pin_contact(&identity).unwrap();
+        self.profile
+            .pin_contact(&identity, Introduction::Accepted)
+            .unwrap();
         self.profile
             .start_session(username, &identity.verify_key(&key).unwrap())
             .unwrap();
@@ -349,7 +353,9 @@ impl Client {
             panic!("no identity");
         };
         let identity = VerifiedIdentity::check(&identity, &server_name()).unwrap();
-        self.profile.pin_contact(&identity).unwrap();
+        self.profile
+            .pin_contact(&identity, Introduction::Accepted)
+            .unwrap();
     }
 
     pub fn write(&mut self, to: &Username, text: &str) -> Outgoing {
@@ -363,7 +369,7 @@ impl Client {
     /// Receives, stores and acknowledges the next message, and returns its text.
     pub async fn read_text(&mut self) -> String {
         let delivery = self.connection.next_delivery().await;
-        let received = self.profile.receive(&delivery.incoming).unwrap();
+        let received = self.profile.receive(&delivery.incoming, START_MS).unwrap();
         self.connection.ack(delivery.queue_id).await;
         match received {
             Received::New(envelope) => match envelope.body {

@@ -21,6 +21,8 @@ pub enum Error {
     UnknownContact,
     #[error("the identity key does not match the pinned one")]
     IdentityChanged,
+    #[error("the contact has not accepted the request, or is blocked")]
+    NotAllowed,
     #[error("there is no session with the contact")]
     NoSession,
     #[error("too many messages were sent without an answer from the contact")]

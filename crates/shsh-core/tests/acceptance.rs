@@ -5,10 +5,7 @@ mod common;
 use std::fs;
 
 use common::{Person, ana_and_beto, password, text_of};
-use shsh_core::{
-    Error,
-    profile::{Profile, Received},
-};
+use shsh_core::{Error, profile::Profile, receiving::Received};
 
 #[test]
 fn two_accounts_exchange_messages_both_ways_and_out_of_order() {
