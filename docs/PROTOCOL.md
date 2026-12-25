@@ -18,6 +18,7 @@ Los valores marcados como *inicial* son configurables o se pueden ajustar sin ca
 - WebSocket sobre TLS, en la ruta `/v1/ws`. Solo se admiten tramas binarias.
 - `ws://` se acepta solo hacia localhost y en compilaciones de desarrollo.
 - Cada trama es un byte de versión, con valor `1`, seguido de un valor serializado con `postcard`.
+- El cliente acepta los certificados que acepta el sistema operativo. No hay una opción para ignorar un certificado inválido.
 - Tamaño máximo de trama: 16 KiB. Se comprueba antes de analizarla.
 - Una trama con bytes sobrantes, texto que no es UTF-8 o una variante desconocida se rechaza con `malformed`.
 - El servidor envía un ping cada 30 segundos y cierra la conexión tras 90 segundos sin actividad (*inicial*).
@@ -177,6 +178,8 @@ Un cuerpo desconocido no se muestra. El cliente guarda el estado de la sesión, 
 
 Después de un corte se reenvían los mismos bytes con el mismo `delivery_id`. Nunca se vuelve a cifrar un mensaje pendiente.
 
+Los mensajes se envían de a uno y en orden. Con `rate_limited` se pausan todos los envíos. Con otro rechazo temporal, solo los de ese destinatario. La pausa es la que indica el servidor o, si no indica ninguna, 60 segundos. Con `unknown_user` se descarta el mensaje y se avisa.
+
 ### Recepción
 
 1. Si el `delivery_id` ya se procesó, confirmar la entrega y terminar.
@@ -230,7 +233,9 @@ stateDiagram-v2
 
 - De un desconocido solo se procesa `ContactRequest`. El resto se descarta y se confirma.
 - Se guardan hasta 100 solicitudes sin responder. Las siguientes se descartan.
-- Rechazar o bloquear no avisa a la otra persona.
+- Rechazar o bloquear no avisa a la otra persona. Una solicitud rechazada se puede aceptar después con `/agregar`; mientras tanto, si se repite, se descarta.
+- Al recibir algo de un desconocido, el cliente pide su identidad con `GetIdentity` antes de descifrar. Si el servidor no la da, por ejemplo por el límite de pedidos, el mensaje se descarta y se confirma, para no frenar los de los demás contactos. La otra persona puede repetir la solicitud.
+- Si dos personas se envían solicitudes a la vez, ambas quedan aceptadas.
 - Si una solicitud se repite y el contacto ya está aceptado, se responde `ContactAccept`. Eso recupera una aceptación que venció en la cola.
 - Un `Text` válido de alguien a quien se le envió una solicitud también cuenta como aceptación.
 - De un contacto bloqueado se descartan los textos sin enviar `Receipt`, pero se cumplen sus órdenes de borrado.
@@ -241,6 +246,7 @@ En la versión 1 un cambio de clave no ocurre en el uso normal, así que indica 
 
 - Se bloquea el envío, se quita la marca de verificado y se muestra una advertencia.
 - Los mensajes cifrados con la clave nueva se descartan, se cuentan y se confirman.
+- Si el servidor vuelve a dar la clave anterior, la advertencia sigue hasta comparar el código. Bloquear y desbloquear al contacto tampoco la quita.
 - La única salida es abrir `/verificar`, comparar el código nuevo por otro medio y confirmarlo. Entonces se fija la clave nueva y se eliminan las sesiones anteriores.
 
 ## 9. Borrado

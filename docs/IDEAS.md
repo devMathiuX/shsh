@@ -1,13 +1,5 @@
 # Ideas fuera de la fase actual
 
-## Aprobadas para una fase posterior
-
-| Función | Fase |
-|---|---|
-| Sugerir una frase de 4 o 5 palabras al azar como contraseña durante el registro | 3 |
-
-## Sin aprobar
-
 Cada idea necesita una decisión antes de entrar en una fase.
 
 | Idea | Motivo |
