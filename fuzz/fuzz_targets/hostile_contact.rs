@@ -11,7 +11,7 @@ use shsh_core::{
     Error, Result,
     profile::{Incoming, Profile},
 };
-use shsh_fuzz::{NOW, Victim, envelope};
+use shsh_fuzz::{NOW, Victim, envelope, mailbox};
 use shsh_proto::{
     content::{Body, MAX_IDS, MessageId, Text},
     names::Username,
@@ -43,8 +43,8 @@ enum Step {
 
 #[derive(Arbitrary, Debug)]
 enum Said {
-    Request,
-    Accept,
+    Request(u8),
+    Accept(u8),
     Text {
         text: String,
         expires_after_secs: Option<u32>,
@@ -195,8 +195,12 @@ fn translate(profile: &mut Profile, contact: &Username, said: &Said) -> Body {
         ids.map(|id| choose(profile, contact, id)).collect()
     };
     match said {
-        Said::Request => Body::ContactRequest,
-        Said::Accept => Body::ContactAccept,
+        Said::Request(id) => Body::ContactRequest {
+            mailbox: mailbox(*id),
+        },
+        Said::Accept(id) => Body::ContactAccept {
+            mailbox: mailbox(*id),
+        },
         Said::Text {
             text,
             expires_after_secs,
