@@ -51,6 +51,7 @@ Es el atacante principal del diseño. Puede ver toda la cola y alterar cualquier
 - Todo texto recibido se limpia de secuencias ANSI y OSC, caracteres de control y controles bidireccionales.
 - Los tamaños se validan antes de procesar. Los errores de datos externos no provocan un panic.
 - Una orden de borrado solo afecta la conversación con quien la envió.
+- **Puede mentir sobre la hora** de sus mensajes: la pantalla muestra la que declara quien escribe.
 - **No se puede impedir** que guarde, copie o fotografíe la conversación, ni que ignore una orden de borrado.
 - **Puede borrar mensajes ajenos de tu equipo**, porque `/borrar` y `/vaciar` actúan para ambos. Eso incluye mensajes que servirían como prueba de acoso.
 
@@ -60,6 +61,7 @@ Es el atacante principal del diseño. Puede ver toda la cola y alterar cualquier
 - El servidor limita solicitudes, registros y pedidos de claves.
 - **Puede averiguar si un nombre de usuario existe.**
 - **Puede ocupar parte de la cola** de otra persona hasta el límite por remitente. Con muchas cuentas podría llenarla.
+- **Puede agotar las claves de un solo uso** de otra persona pidiéndolas, hasta el límite por cuenta y por destinatario. Desde ahí se usa la clave de respaldo.
 
 ### A5. Persona con acceso al equipo apagado, o a una copia de los archivos
 

@@ -185,7 +185,7 @@ Los mensajes se envían de a uno y en orden. Con `rate_limited` se pausan todos 
 1. Si el `delivery_id` ya se procesó, confirmar la entrega y terminar.
 2. Descifrar sobre una copia de la sesión.
 3. Validar el relleno, el sobre interno y el cuerpo.
-4. Si el `message_id` ya existe, descartar el contenido.
+4. Si el `message_id` ya existe, sea de un mensaje recibido o de uno propio, descartar el contenido.
 5. Guardar en una misma transacción el estado nuevo, el resultado y el `delivery_id`.
 6. Reemplazar la sesión en memoria y enviar `Ack`.
 
@@ -237,7 +237,7 @@ stateDiagram-v2
 - De un desconocido solo se procesa `ContactRequest`. El resto se descarta y se confirma.
 - Se guardan hasta 100 solicitudes sin responder. Las siguientes se descartan.
 - Rechazar o bloquear no avisa a la otra persona. Una solicitud rechazada se puede aceptar después con `/agregar`; mientras tanto, si se repite, se descarta.
-- Al recibir algo de un desconocido, el cliente pide su identidad con `GetIdentity` antes de descifrar. Si el servidor no la da, por ejemplo por el límite de pedidos, el mensaje se descarta y se confirma, para no frenar los de los demás contactos. La otra persona puede repetir la solicitud.
+- Al recibir algo de un desconocido, el cliente pide su identidad con `GetIdentity` antes de descifrar. Si el servidor no la da, por ejemplo por el límite de pedidos, el mensaje se descarta y se confirma, para no frenar los de los demás contactos. Mientras espera esa respuesta guarda hasta 32 mensajes, el mismo máximo que el servidor envía sin confirmar; con más, corta la conexión. La otra persona puede repetir la solicitud.
 - Si dos personas se envían solicitudes a la vez, ambas quedan aceptadas.
 - Si una solicitud se repite y el contacto ya está aceptado, se responde `ContactAccept`. Eso recupera una aceptación que venció en la cola.
 - Un `Text` válido de alguien a quien se le envió una solicitud también cuenta como aceptación.
