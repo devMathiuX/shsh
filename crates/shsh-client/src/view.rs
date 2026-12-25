@@ -488,6 +488,7 @@ fn draw_chat(frame: &mut Frame, area: Rect, texts: &Texts, theme: Theme, chat: &
 
 fn message_rows(chat: &OpenChat, texts: &Texts, theme: Theme, width: u16) -> Vec<Line<'static>> {
     let me = texts.get("chat-me");
+    let author_width = me.width().max(chat.contact.username.as_str().width());
     let digits = chat.messages.len().to_string().len();
     let mut rows = Vec::new();
     let mut last_day: Option<Date> = None;
@@ -515,7 +516,7 @@ fn message_rows(chat: &OpenChat, texts: &Texts, theme: Theme, width: u16) -> Vec
             theme.good()
         };
 
-        let start = number.width() + clock.width() + author.width() + 2;
+        let start = number.width() + clock.width() + author_width + 2;
         // In narrow terminals the text goes below, to use the whole line.
         let below = usize::from(width) < start + 20;
         let indent = if below { 2 } else { start };
@@ -526,7 +527,8 @@ fn message_rows(chat: &OpenChat, texts: &Texts, theme: Theme, width: u16) -> Vec
         ];
         let mut text = wrap(&message.text, usize::from(width).saturating_sub(indent)).into_iter();
         if !below {
-            header.push(Span::raw(format!("  {}", text.next().unwrap_or_default())));
+            let gap = " ".repeat(author_width - author.width() + 2);
+            header.push(Span::raw(gap + &text.next().unwrap_or_default()));
         }
         rows.push(Line::from(header));
         rows.extend(text.map(|line| Line::from(format!("{}{line}", " ".repeat(indent)))));

@@ -10,19 +10,11 @@ pub fn wrap(text: &str, width: usize) -> Vec<String> {
     for paragraph in text.split('\n') {
         let mut line = String::new();
         let mut used = 0;
-        for word in paragraph.split_word_bounds() {
-            if used + word.width() <= width {
-                line.push_str(word);
-                used += word.width();
-                continue;
-            }
-            if used > 0 {
+        for token in paragraph.split_inclusive(' ') {
+            let word = token.trim_end_matches(' ');
+            if used > 0 && used + word.width() > width {
                 lines.push(std::mem::take(&mut line));
                 used = 0;
-            }
-            // The space where a line was broken is not needed.
-            if word.trim().is_empty() {
-                continue;
             }
             for grapheme in word.graphemes(true) {
                 if used + grapheme.width() > width {
@@ -31,6 +23,11 @@ pub fn wrap(text: &str, width: usize) -> Vec<String> {
                 }
                 line.push_str(grapheme);
                 used += grapheme.width();
+            }
+            // A space at the end of a full line is not needed.
+            if token.len() > word.len() && used < width {
+                line.push(' ');
+                used += 1;
             }
         }
         lines.push(line);
@@ -47,6 +44,9 @@ mod tests {
         assert_eq!(wrap("hola a todos", 7), ["hola a ", "todos"]);
         assert_eq!(wrap("a\n\nb", 7), ["a", "", "b"]);
         assert_eq!(wrap("", 7), [""]);
+        assert_eq!(wrap("a  b", 7), ["a  b"]);
+        // Punctuation stays with its word.
+        assert_eq!(wrap("no se envió nada.", 16), ["no se envió ", "nada."]);
     }
 
     #[test]
