@@ -7,8 +7,11 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     time::timeout,
 };
+use tokio_tungstenite::tungstenite::Error;
 
 const HOST: &str = "example.com";
+/// A public site of a possible provider, to learn if it accepts connections from Tor.
+const PROVIDER: &str = "debug.fly.dev";
 const LIMIT: Duration = Duration::from_secs(120);
 
 type Failure = Box<dyn std::error::Error>;
@@ -46,8 +49,34 @@ async fn main() -> Result<(), Failure> {
                 Err(_) => println!("  own circuit: no answer in {LIMIT:?}"),
             }
         }
+        if start == "second start" {
+            for _ in 0..6 {
+                match timeout(LIMIT, ask_provider(&client)).await {
+                    Ok(Ok(answer)) => println!("  {PROVIDER}: {answer}"),
+                    Ok(Err(error)) => println!("  {PROVIDER} failed: {error}"),
+                    Err(_) => println!("  {PROVIDER}: no answer in {LIMIT:?}"),
+                }
+            }
+        }
     }
     Ok(())
+}
+
+/// Connects with TLS and asks for a WebSocket, as Shsh does. The site may not have one,
+/// but any answer of its own proves that it did not block the connection.
+async fn ask_provider<R: tor_rtcompat::Runtime>(client: &TorClient<R>) -> Result<String, Failure> {
+    let mut circuit = StreamPrefs::new();
+    circuit.new_isolation_group();
+    let stream = client.connect_with_prefs((PROVIDER, 443), &circuit).await?;
+    let address = format!("wss://{PROVIDER}/");
+    match tokio_tungstenite::client_async_tls(address, stream).await {
+        Ok(_) => Ok("WebSocket open".to_owned()),
+        Err(Error::Http(answer)) => {
+            let server = answer.headers().get("server");
+            Ok(format!("status {}, server {server:?}", answer.status()))
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Asks for something small and waits for the start of the answer.
