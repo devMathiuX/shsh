@@ -69,6 +69,20 @@ impl Tor {
         }
     }
 
+    /// Starts joining the network, so that it is ready when a connection needs it. If it
+    /// fails, whoever connects finds out.
+    pub fn prepare(&self) {
+        let Ok(client) = self.client() else {
+            return;
+        };
+        let running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(runtime) = running.as_ref().and_then(|r| r.runtime.as_ref()) {
+            runtime.spawn(async move {
+                let _ = client.bootstrap().await;
+            });
+        }
+    }
+
     /// Joins the network, or waits for whoever is already doing it.
     pub async fn start(&self) -> Result<(), Failure> {
         self.client()?.bootstrap().await?;
@@ -211,6 +225,7 @@ mod tests {
         let files = crate::files::Files::new(Some(folder.path().join("data"))).unwrap();
         let tor = Tor::new(files.tor());
         // The result depends on the network. What matters is that it was working.
+        tor.prepare();
         let _ = timeout(Duration::from_secs(1), tor.start()).await;
         assert!(files.tor().exists());
         drop(tor);
