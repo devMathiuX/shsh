@@ -8,7 +8,7 @@
 
 Contá qué se puede lograr, cómo repetirlo y con qué versión. No incluyas claves, contraseñas ni mensajes reales.
 
-Es un proyecto educativo mantenido por una persona, así que no hay plazos garantizados ni recompensas. La corrección se publica junto con un aviso, y se te menciona si querés.
+Lo mantiene una sola persona, así que no hay plazos garantizados ni recompensas. La corrección se publica junto con un aviso, y se te menciona si querés.
 
 ## Versiones con soporte
 
@@ -28,6 +28,6 @@ Todo lo que contradiga el [modelo de amenazas](docs/THREAT_MODEL.md). Lo que ese
 
 Say what can be achieved, how to repeat it and with which version. Do not include real keys, passwords or messages.
 
-This is an educational project maintained by one person, so there are no guaranteed deadlines or rewards. The fix is published together with an advisory, and you are credited if you want.
+It is maintained by one person, so there are no guaranteed deadlines or rewards. The fix is published together with an advisory, and you are credited if you want.
 
 Only the latest published version receives fixes. A flaw is anything that contradicts the [threat model](docs/THREAT_MODEL.md) (in Spanish). What it leaves out, such as an infected device or the server seeing times, is a known limit.

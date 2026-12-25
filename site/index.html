@@ -31,6 +31,7 @@
       <a href="https://github.com/devMathiuX/shsh">Código</a>
       <a href="en/" hreflang="en" lang="en">English</a>
     </header>
+    <p class="status"><span class="wrap"><strong>En desarrollo.</strong> Esta página describe la primera versión, que todavía no se puede descargar. Tor y los buzones aún no están en el código: hoy el programa se conecta directo, y el servidor ve tu dirección IP y quién le escribe a quién. <a href="https://github.com/devMathiuX/shsh/blob/main/docs/PRIVACY_DESIGN.md">Ver el diseño</a></span></p>
     <div class="wrap opening">
       <div class="window">
         <h1>Una charla de a dos, en sobre cerrado.</h1>
@@ -39,7 +40,7 @@
           <a class="button" href="#instalar">Instalar Shsh</a>
           <a href="https://github.com/devMathiuX/shsh">Código en GitHub</a>
         </div>
-        <p class="note">Para Linux, macOS y Windows. Gratis y de código abierto. Es un proyecto educativo, <a href="#limites">sin auditoría externa</a>.</p>
+        <p class="note">Para Linux, macOS y Windows. Gratis y de código abierto. Todavía <a href="#limites">sin auditoría externa</a>.</p>
       </div>
       <div class="demo" data-src="assets/demo.es.json">
         <figure>
@@ -211,7 +212,7 @@ if ((Get-FileHash shsh-windows-x86_64.zip).Hash -eq $sum) {
       <div class="wrap">
         <h2>Antes de usarlo, tené en cuenta esto.</h2>
         <ul>
-          <li><h3>Nadie externo lo auditó.</h3><p>Es un proyecto educativo. No es apto para comunicaciones de alto riesgo.</p></li>
+          <li><h3>Nadie externo lo auditó.</h3><p>No es apto para comunicaciones de alto riesgo.</p></li>
           <li><h3>El servidor puede adivinar quién habla con quién.</h3><p>No se le informa, pero ve qué cuentas existen, cuándo inician sesión, qué cuenta recibió una solicitud de contacto y cuándo se usa cada buzón. Con pocos usuarios, los horarios pueden alcanzar para deducirlo.</p></li>
           <li><h3>Tu proveedor de internet ve que usás Tor.</h3><p>No ve a qué servidor de Shsh te conectás. En una red que bloquea Tor, Shsh no funciona.</p></li>
           <li><h3>El borrado remoto no está garantizado.</h3><p>Un programa modificado puede ignorarlo, y no alcanza a capturas, copias ni backups.</p></li>

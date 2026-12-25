@@ -1,5 +1,10 @@
 # Shsh
 
+> [!IMPORTANT]
+> **Shsh is in development and there is no version to download yet.** This text describes the first one, which will connect over Tor and use anonymous mailboxes.
+>
+> That **is not in the code yet**. If you build it today, it connects directly: the server sees your IP address and which account writes to which. Messages are already end-to-end encrypted. The plan is in the [privacy design](docs/PRIVACY_DESIGN.md) (in Spanish).
+
 **A chat for two, in a sealed envelope.**
 
 Shsh is a chat for two people with end-to-end encryption that runs entirely in the terminal. The server carries the messages, but it cannot read them. Everything travels over Tor, so it does not see your IP address either. For Linux, macOS and Windows.
@@ -11,7 +16,7 @@ Shsh is a chat for two people with end-to-end encryption that runs entirely in t
 > [!WARNING]
 > **Before you use it, keep in mind that:**
 >
-> - It is an educational project without an external audit. **It is not suitable for high-risk communications.**
+> - It has not had an external security audit. **It is not suitable for high-risk communications.**
 > - The server cannot read messages and is not given the names of the people talking, but it can try to guess them from the timing. With few users that is easier.
 > - Your internet provider sees that you use Tor. On a network that blocks Tor, Shsh does not work.
 > - Deletion on the other person's device is not guaranteed.
@@ -35,6 +40,8 @@ Shsh is a chat for two people with end-to-end encryption that runs entirely in t
 - The name of a Shsh server, such as `chat.example.com`. The person who runs it gives it to you. Both people have to use the same one. If you do not have one, you can [run your own](docs/DEPLOY.md) (guide in Spanish).
 
 ## Install
+
+> These commands will work once the first version is published. Until then, you can [build it from source](#build-from-source).
 
 The programs are on the [releases](https://github.com/devMathiuX/shsh/releases/latest) page. Open the terminal and copy the commands for your system.
 

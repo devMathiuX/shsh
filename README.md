@@ -1,5 +1,10 @@
 # Shsh
 
+> [!IMPORTANT]
+> **Shsh está en desarrollo y todavía no hay una versión para descargar.** Este texto describe la primera, que va a conectarse por Tor y usar buzones anónimos.
+>
+> Eso **todavía no está en el código**. Si lo compilás hoy, se conecta directo: el servidor ve tu dirección IP y qué cuenta le escribe a cuál. Los mensajes ya van cifrados de extremo a extremo. El plan está en el [diseño de privacidad](docs/PRIVACY_DESIGN.md).
+
 **Una charla de a dos, en sobre cerrado.**
 
 Shsh es un chat para dos personas con cifrado de extremo a extremo, que funciona por completo en la terminal. El servidor lleva los mensajes, pero no puede leerlos. Todo viaja por Tor, así que tampoco ve tu dirección IP. Para Linux, macOS y Windows.
@@ -11,7 +16,7 @@ Shsh es un chat para dos personas con cifrado de extremo a extremo, que funciona
 > [!WARNING]
 > **Antes de usarlo, tené en cuenta que:**
 >
-> - Es un proyecto educativo sin auditoría externa. **No es apto para comunicaciones de alto riesgo.**
+> - No tuvo una auditoría de seguridad externa. **No es apto para comunicaciones de alto riesgo.**
 > - El servidor no puede leer los mensajes ni recibe los nombres de quienes conversan, pero puede tratar de adivinarlos por los horarios. Con pocos usuarios es más fácil.
 > - Tu proveedor de internet ve que usás Tor. En una red que bloquea Tor, Shsh no funciona.
 > - El borrado en el equipo de la otra persona no está garantizado.
@@ -35,6 +40,8 @@ Shsh es un chat para dos personas con cifrado de extremo a extremo, que funciona
 - El nombre de un servidor de Shsh, por ejemplo `chat.ejemplo.com`. Te lo da quien lo administra. Las dos personas tienen que usar el mismo. Si no tienen uno, pueden [levantar el suyo](docs/DEPLOY.md).
 
 ## Instalar
+
+> Estos comandos van a funcionar cuando se publique la primera versión. Hasta entonces, se puede [compilar desde el código](#compilar-desde-el-código).
 
 Los programas están en la página de [versiones](https://github.com/devMathiuX/shsh/releases/latest). Abrí la terminal y copiá los comandos de tu sistema.
 

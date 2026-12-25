@@ -72,6 +72,8 @@ code, kbd { font-family: var(--mono); font-size: 0.86em; }
 .bar a { text-decoration: none; padding: 8px 0; }
 .bar a:hover { text-decoration: underline; }
 .brand { font-weight: 700; font-size: 1.5rem; letter-spacing: -0.03em; margin-right: auto; }
+.status { background: var(--ink); color: #fff; padding-block: 14px; font-size: 1rem; line-height: 1.45; }
+.status .wrap { display: block; }
 .opening {
   display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
   gap: clamp(28px, 3.4vw, 52px); align-items: center;
