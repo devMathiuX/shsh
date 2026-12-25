@@ -36,10 +36,10 @@
         <h1>A chat for two, in a sealed envelope.</h1>
         <p class="lead">Shsh is an end-to-end encrypted chat that runs entirely in the terminal. The server carries the messages, but it cannot read them. It connects over Tor, so the server does not see your IP address either.</p>
         <div class="actions">
-          <a class="button" href="#instalar">Try Shsh</a>
+          <a class="button" href="#instalar">Install Shsh</a>
           <a href="https://github.com/devMathiuX/shsh">Code on GitHub</a>
         </div>
-        <p class="note">For Linux, macOS and Windows. Free and open source. Coming soon.</p>
+        <p class="note">For Linux, macOS and Windows. Free and open source.</p>
       </div>
       <div class="demo" data-src="../assets/demo.en.json">
         <figure>
@@ -119,19 +119,46 @@
     <section class="install" id="instalar">
       <div class="wrap">
         <div class="intro">
-          <h2>Coming soon, to download.</h2>
-          <p>The first version is coming to Linux, macOS and Windows. Meanwhile, you can build it from source.</p>
+          <h2>Install it and send the first message.</h2>
+          <p>Copy the commands into your terminal. They download the program, check that it arrived intact and open it.</p>
         </div>
         <div class="start">
           <div>
-            <div class="panel">
-              <p>It needs <a href="https://rustup.rs">Rust</a>, Git and a C compiler.</p>
-              <pre>git clone https://github.com/devMathiuX/shsh
-cd shsh
-cargo run --release --locked --package shsh-client</pre>
+            <div class="tabs" role="tablist" aria-label="Operating system" hidden>
+              <button role="tab" id="tab-0" aria-controls="os-0" aria-selected="true">Linux</button>
+              <button role="tab" id="tab-1" aria-controls="os-1" aria-selected="false">macOS</button>
+              <button role="tab" id="tab-2" aria-controls="os-2" aria-selected="false">Windows</button>
+            </div>
+            <div class="panel" role="tabpanel" id="os-0" aria-labelledby="tab-0">
+              <p>For x86-64 computers with a distribution from 2022 or later.</p>
+              <pre>curl -LO https://github.com/devMathiuX/shsh/releases/latest/download/shsh-linux-x86_64.tar.gz
+curl -LO https://github.com/devMathiuX/shsh/releases/latest/download/SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS &amp;&amp;
+  tar -xzf shsh-linux-x86_64.tar.gz &amp;&amp;
+  ./shsh</pre>
               <button class="copy" type="button" data-done="Copied" data-failed="Selected: copy it with the keyboard" hidden>Copy commands</button>
             </div>
-            <p class="after">To try it only on your device, without the internet, follow the steps in the <a href="https://github.com/devMathiuX/shsh/blob/main/README.en.md#build-from-source">README</a>.</p>
+            <div class="panel" role="tabpanel" id="os-1" aria-labelledby="tab-1">
+              <p>For computers with an Apple chip. If yours has an Intel processor, change <code>aarch64</code> to <code>x86_64</code>.</p>
+              <pre>curl -LO https://github.com/devMathiuX/shsh/releases/latest/download/shsh-macos-aarch64.tar.gz
+curl -LO https://github.com/devMathiuX/shsh/releases/latest/download/SHA256SUMS
+shasum -a 256 --check --ignore-missing SHA256SUMS &amp;&amp;
+  tar -xzf shsh-macos-aarch64.tar.gz &amp;&amp;
+  ./shsh</pre>
+              <button class="copy" type="button" data-done="Copied" data-failed="Selected: copy it with the keyboard" hidden>Copy commands</button>
+            </div>
+            <div class="panel" role="tabpanel" id="os-2" aria-labelledby="tab-2">
+              <p>In PowerShell, for 64-bit Windows.</p>
+              <pre>Invoke-WebRequest https://github.com/devMathiuX/shsh/releases/latest/download/shsh-windows-x86_64.zip -OutFile shsh-windows-x86_64.zip
+Invoke-WebRequest https://github.com/devMathiuX/shsh/releases/latest/download/SHA256SUMS -OutFile SHA256SUMS
+$sum = (Select-String ' shsh-windows' SHA256SUMS).Line.Split(' ')[0]
+if ((Get-FileHash shsh-windows-x86_64.zip).Hash -eq $sum) {
+  Expand-Archive shsh-windows-x86_64.zip -DestinationPath .
+  .\shsh.exe
+} else { 'The checksum does not match. Do not open the program and download it again.' }</pre>
+              <button class="copy" type="button" data-done="Copied" data-failed="Selected: copy it with the keyboard" hidden>Copy commands</button>
+            </div>
+            <p class="after">The programs are not signed. If you download them with the browser, your system may show a warning. They are also on the <a href="https://github.com/devMathiuX/shsh/releases/latest">releases page</a>.</p>
           </div>
           <div>
             <h3>Then, inside Shsh</h3>
