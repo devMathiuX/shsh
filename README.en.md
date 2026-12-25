@@ -1,10 +1,15 @@
 # Shsh
 
+> [!NOTE]
+> **Shsh has no published version yet**, so the download links on this page do not work yet. For now you can [build it from source](#build-from-source).
+>
+> The first version will connect over Tor and use anonymous mailboxes, so that the server is not given your IP address or the names of the people talking, although it could try to guess them from the timing. That is in progress: what follows describes the program as it is today.
+
 **A chat for two, in a sealed envelope.**
 
 Shsh is a chat for two people with end-to-end encryption that runs entirely in the terminal. The server carries the messages, but it cannot read them. For Linux, macOS and Windows.
 
-[Website](https://devmathiux.github.io/shsh/en/) · [Install](#install) · [First message](#send-your-first-message) · [Commands](#commands) · [Limits](#security-limits) · [Leer en español](README.md)
+[Install](#install) · [First message](#send-your-first-message) · [Commands](#commands) · [Limits](#security-limits) · [Leer en español](README.md)
 
 ![Ana and Ben chat with Shsh, and Ana deletes a message for both](docs/images/demo.en.gif)
 
