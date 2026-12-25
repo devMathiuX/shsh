@@ -94,7 +94,7 @@ Las copias diarias del disco están desactivadas, porque conservarían mensajes 
 | `SHSH_NEW_ACCOUNTS_PER_HOUR` | Cuentas nuevas por hora, en todo el servidor | `100` |
 | `SHSH_NEW_MAILBOXES_PER_HOUR` | Buzones nuevos por hora, en todo el servidor | `1000` |
 
-Cada persona usa una conexión para su cuenta, una por contacto para leer, y otra por cada chat en el que escribió hace poco. Alguien con 20 contactos ocupa entre 21 y 41. Tenelo en cuenta al elegir los topes y, en Fly.io, `hard_limit`.
+Cada persona usa una conexión para su cuenta, una por contacto para leer, y otra por cada chat en el que escribió hace poco. Alguien con 20 contactos ocupa entre 21 y 41. Tenelo en cuenta al elegir los topes y, en Fly.io, `hard_limit`. Con los 5000 de `fly.toml` entran entre 120 y 235 personas así conectadas a la vez.
 
 Los límites no dependen de la IP, porque los clientes llegan por Tor.
 
