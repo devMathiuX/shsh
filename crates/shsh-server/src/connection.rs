@@ -29,6 +29,7 @@ const CHALLENGE_LIFETIME_MS: u64 = 30_000;
 const PING_PERIOD: Duration = Duration::from_secs(30);
 const IDLE_LIMIT: Duration = Duration::from_secs(90);
 const SEND_LIMIT: Duration = Duration::from_secs(30);
+const CLOSE_LIMIT: Duration = Duration::from_secs(5);
 const MAX_IN_FLIGHT: usize = MAX_ACKS;
 
 /// The connection is over. There is nobody left to tell.
@@ -561,8 +562,17 @@ impl Connection {
         self.close().await
     }
 
+    /// Says goodbye and waits for the client to do the same.
+    ///
+    /// Dropping the socket while the client is still sending would reset the connection,
+    /// and the client could lose the reason before reading it.
     async fn close<T>(&mut self) -> Result<T, Closed> {
-        let _ = self.send_raw(Message::Close(None)).await;
+        if self.send_raw(Message::Close(None)).await.is_ok() {
+            let _ = timeout(CLOSE_LIMIT, async {
+                while let Some(Ok(_)) = self.socket.recv().await {}
+            })
+            .await;
+        }
         Err(Closed)
     }
 }

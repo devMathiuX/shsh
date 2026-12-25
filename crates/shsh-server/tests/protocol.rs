@@ -162,6 +162,27 @@ async fn a_new_connection_replaces_the_previous_one() {
     ));
 }
 
+/// If the server dropped the connection at once, what the client was sending would reset
+/// it, and some systems then discard the reason that was still unread.
+#[tokio::test]
+async fn the_reason_for_closing_is_not_lost_while_the_client_is_sending() {
+    let server = TestServer::start().await;
+    let mut ana = Client::new(&server, "ana").await;
+    let (mut second, challenge) = server.greet().await;
+    second
+        .ask(login_message(&mut ana.profile, &challenge))
+        .await;
+
+    for _ in 0..3 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        ana.connection.send_raw(vec![1]).await;
+    }
+    assert_eq!(
+        ana.connection.next().await,
+        Some(error(ErrorCode::SessionReplaced))
+    );
+}
+
 #[tokio::test]
 async fn only_keys_signed_by_the_account_are_published() {
     let server = TestServer::start().await;
