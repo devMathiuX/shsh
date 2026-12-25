@@ -2,7 +2,7 @@
 
 **Una charla de a dos, en sobre cerrado.**
 
-Shsh es un chat para dos personas con cifrado de extremo a extremo, que funciona por completo en la terminal. El servidor lleva los mensajes, pero no puede leerlos. Para Linux, macOS y Windows.
+Shsh es un chat para dos personas con cifrado de extremo a extremo, que funciona por completo en la terminal. El servidor lleva los mensajes, pero no puede leerlos. Todo viaja por Tor, así que tampoco ve tu dirección IP. Para Linux, macOS y Windows.
 
 [Página web](https://devmathiux.github.io/shsh/) · [Instalar](#instalar) · [Primer mensaje](#enviar-el-primer-mensaje) · [Comandos](#comandos) · [Límites](#límites-de-seguridad) · [Read this in English](README.en.md)
 
@@ -12,7 +12,8 @@ Shsh es un chat para dos personas con cifrado de extremo a extremo, que funciona
 > **Antes de usarlo, tené en cuenta que:**
 >
 > - Es un proyecto educativo sin auditoría externa. **No es apto para comunicaciones de alto riesgo.**
-> - El servidor no puede leer los mensajes, pero sí ver direcciones IP, usuarios, horarios y quién se comunica con quién.
+> - El servidor no puede leer los mensajes ni recibe los nombres de quienes conversan, pero puede tratar de adivinarlos por los horarios. Con pocos usuarios es más fácil.
+> - Tu proveedor de internet ve que usás Tor. En una red que bloquea Tor, Shsh no funciona.
 > - El borrado en el equipo de la otra persona no está garantizado.
 > - Un equipo infectado puede leer todo.
 > - Sin la contraseña no hay forma de recuperar los datos.
@@ -20,6 +21,7 @@ Shsh es un chat para dos personas con cifrado de extremo a extremo, que funciona
 ## Qué podés hacer
 
 - **Escribirle a alguien aunque no esté conectado.** El mensaje cifrado espera en el servidor hasta 7 días.
+- **Conectarte por Tor sin instalar nada aparte.** Va dentro del programa y está siempre activo.
 - **Borrar para los dos** un mensaje, un chat o todo, o hacer que los mensajes venzan solos.
 - **Chatear sin guardar nada en el disco**, con el modo temporal.
 - **Comprobar con quién hablás**, comparando un código de 60 dígitos.
@@ -29,6 +31,7 @@ Shsh es un chat para dos personas con cifrado de extremo a extremo, que funciona
 ## Qué necesitás
 
 - Una terminal. En Windows, usá *Terminal* o *PowerShell*.
+- Una red que permita usar Tor.
 - El nombre de un servidor de Shsh, por ejemplo `chat.ejemplo.com`. Te lo da quien lo administra. Las dos personas tienen que usar el mismo. Si no tienen uno, pueden [levantar el suyo](docs/DEPLOY.md).
 
 ## Instalar
@@ -84,7 +87,7 @@ La suma detecta una descarga dañada. No prueba quién hizo el programa, porque 
 1. Abrí Shsh. Elegí el idioma y escribí el nombre del servidor.
 2. Elegí tu nombre de usuario y una contraseña. El programa sugiere una frase, que podés usar con `Tab`. Anotala antes de seguir, porque la pide de nuevo. **Guardala bien: no se puede recuperar.**
 3. Escribí `/agregar` y el nombre de la otra persona, por ejemplo `/agregar felipe`.
-4. La otra persona ve tu solicitud, la abre con `Enter`, elige *Aceptar* y confirma con `Enter`.
+4. La otra persona ve tu solicitud, que puede tardar unos minutos en aparecer. La abre con `Enter`, elige *Aceptar* y confirma con `Enter`.
 5. Abrí el chat con `Enter`, escribí tu mensaje y mandalo con `Enter`.
 6. Escriban los dos `/verificar` y comparen el código por otro medio, como una llamada. Si es igual, aprieten `C`. Así comprueban que el servidor no entregó claves falsas.
 
@@ -94,7 +97,9 @@ Junto a tus mensajes, `✓` significa que el servidor lo tiene y `✓✓` que ll
 
 **¿Cómo lo abro de nuevo?** Desde la misma carpeta, con `./shsh`, o `.\shsh.exe` en Windows. Te pide solo la contraseña.
 
-**No se conecta.** Revisá el nombre del servidor con quien lo administra. Los mensajes que escribas mientras tanto se envían cuando vuelva la conexión.
+**Tarda en conectarse.** Es esperable: los mensajes pasan por varios equipos de la red Tor, y lo más lento es abrir el programa.
+
+**No se conecta.** Revisá el nombre del servidor con quien lo administra. Si está bien, puede que tu red bloquee Tor: probá con otra. Shsh nunca se conecta sin Tor. Los mensajes que escribas mientras tanto se envían cuando vuelva la conexión.
 
 **¿Dónde quedan mis datos?** Cifrados, en una carpeta de tu usuario:
 
@@ -134,13 +139,15 @@ Todos funcionan en los dos idiomas. `/` abre el menú.
 
 ```mermaid
 flowchart LR
-    A["Ana: shsh"] -- "mensaje cifrado, por TLS" --> S["shsh-server"]
-    S -- "el mismo mensaje cifrado" --> B["Beto: shsh"]
+    A["Ana: shsh"] -- "mensaje cifrado, por Tor" --> S["shsh-server: buzón 7f3a"]
+    S -- "el mismo mensaje cifrado, por Tor" --> B["Beto: shsh"]
     A --- DA[("base cifrada")]
     B --- DB[("base cifrada")]
 ```
 
 - **Los mensajes** se cifran en tu equipo con Olm, el protocolo de doble trinquete, mediante [`vodozemac`](https://github.com/matrix-org/vodozemac). Las claves privadas nunca salen de ahí.
+- **Los buzones** reemplazan a los nombres. Cada conversación usa dos, uno por persona, y el servidor no sabe de quién son. El nombre de usuario sirve solo para encontrarse la primera vez.
+- **Tor** va dentro del programa, mediante [`arti-client`](https://docs.rs/arti-client), y oculta tu dirección IP al servidor.
 - **El servidor** guarda los mensajes cifrados hasta que la otra persona los recibe, o 7 días.
 - **Tu equipo** guarda los chats cifrados con XChaCha20-Poly1305. La clave se protege con tu contraseña mediante Argon2id.
 
@@ -155,6 +162,20 @@ Para saber más: [modelo de amenazas](docs/THREAT_MODEL.md), [protocolo](docs/PR
 
 ## Límites de seguridad
 
+Esto es lo que ve el servidor:
+
+| Dato | ¿Lo ve? |
+|---|---|
+| Contenido de los mensajes | No |
+| Tu dirección IP | No, ve la salida de Tor |
+| Qué cuenta le escribe a cuál | No se le informa, pero puede tratar de adivinarlo |
+| Qué cuentas existen y cuándo inician sesión | Sí |
+| Que una cuenta recibió una solicitud de contacto | Sí, pero no de quién |
+| Cuándo se usa cada buzón | Sí, sin nombre |
+| Tamaño de los mensajes | Solo por escalones |
+| Si un mensaje es una orden de borrado | Sí |
+
+- **Los horarios dan pistas.** Un servidor malicioso puede comparar cuándo se conecta una cuenta y cuándo se usan ciertos buzones. Si hay solo dos cuentas, es obvio quién habla con quién.
 - **Comparar el código importa.** Sin ese paso, un servidor malicioso podría hacerse pasar por la otra persona en el primer contacto.
 - **Borrar es un pedido.** Un programa modificado puede ignorarlo, y no alcanza a capturas, copias ni backups.
 - **La contraseña es la única defensa** si alguien copia tus archivos. Una débil se puede adivinar.
