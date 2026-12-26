@@ -420,6 +420,7 @@ impl Profile {
             }
         }
         self.temporary = HashMap::new();
+        self.leave_every_group(now_ms)?;
         self.store.transaction(|records| {
             let mut record = records.account()?;
             record.status.leaving = true;
@@ -493,7 +494,7 @@ fn order(
     Ok(Deleted::OnlyHere)
 }
 
-fn sooner(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+pub(crate) fn sooner(a: Option<u64>, b: Option<u64>) -> Option<u64> {
     match (a, b) {
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),

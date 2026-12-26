@@ -104,6 +104,15 @@ impl VerifiedIdentity {
         })
     }
 
+    /// The identity of a member of a group, as the one who added them signed it.
+    pub(crate) fn of_member(server: &ServerName, username: &Username, keys: &IdentityKeys) -> Self {
+        Self {
+            server: server.clone(),
+            username: username.clone(),
+            keys: *keys,
+        }
+    }
+
     /// Checks that whoever holds the private key signed this challenge for this purpose.
     pub fn check_challenge(
         &self,

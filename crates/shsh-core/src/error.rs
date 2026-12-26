@@ -33,6 +33,12 @@ pub enum Error {
     UnknownGroup,
     #[error("the role in the group does not allow it")]
     NotAllowedInGroup,
+    #[error("there is no such invitation, or it was already answered")]
+    UnknownInvitation,
+    #[error("too many invitations were not answered")]
+    TooManyInvitations,
+    #[error("the person is already in the group")]
+    AlreadyInGroup,
     #[error("the group has no room for anyone else")]
     GroupFull,
     #[error("a change of the group does not follow from the one before")]

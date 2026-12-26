@@ -9,6 +9,7 @@ use secrecy::SecretString;
 use shsh_proto::{
     IdentityKeys, KeyKind, Signature, SignedIdentity, SignedKey, SignedSealingKey,
     content::{Body, Envelope, MAX_IDS, MAX_TEXT_LEN, MessageId, Text},
+    group::GroupId,
     names::{ServerName, Username},
 };
 use vodozemac::olm::Account;
@@ -27,6 +28,7 @@ use crate::{
     vault::random,
 };
 
+use crate::group_deletion::GroupMemory;
 pub use crate::store::Delivery;
 
 /// The server deletes what nobody collected after this time.
@@ -45,6 +47,9 @@ pub struct Profile {
     pub(crate) temporary: HashMap<Username, Temporary>,
     /// When the next message expires, or 0 if nobody looked yet.
     pub(crate) next_expiry_ms: Option<u64>,
+    /// The same two for the groups.
+    pub(crate) group_memory: HashMap<GroupId, GroupMemory>,
+    pub(crate) next_group_expiry_ms: Option<u64>,
 }
 
 /// An encrypted message, ready to be handed to the server as it is.
@@ -126,6 +131,8 @@ impl Profile {
             username: account.username,
             temporary: HashMap::new(),
             next_expiry_ms: Some(0),
+            group_memory: HashMap::new(),
+            next_group_expiry_ms: Some(0),
         }
     }
 

@@ -79,6 +79,8 @@ async fn an_account_opened_somewhere_else_does_not_fight_for_the_connection() {
     ana.restart();
     ana.write(PASSWORD);
     ana.wait_for("● conectado").await;
+    // Right after connecting, it could be an old connection of the same program.
+    ana.pass(MINUTE);
     copy.restart();
     copy.write(PASSWORD);
     copy.wait_for("● conectado").await;

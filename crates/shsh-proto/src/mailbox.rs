@@ -6,7 +6,10 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-use crate::names::Username;
+use crate::{
+    names::Username,
+    padding::{pad, unpad},
+};
 
 pub type MailboxId = [u8; 16];
 
@@ -16,8 +19,6 @@ pub const LETTER_SIZES: [usize; 4] = [512, 1280, 4352, 8448];
 
 /// What sealing adds: an ephemeral X25519 key and a Poly1305 tag.
 pub const SEAL_OVERHEAD: usize = 32 + 16;
-
-const LENGTH_PREFIX: usize = 2;
 
 /// Whether some sealed bytes have one of the sizes that every client sends.
 pub fn is_sealed_size(len: usize) -> bool {
@@ -63,33 +64,11 @@ impl Letter {
     /// Serializes and pads the letter to one of [`LETTER_SIZES`].
     pub fn encode(&self) -> Result<Zeroizing<Vec<u8>>, InvalidLetter> {
         let content = Zeroizing::new(postcard::to_allocvec(self).map_err(|_| InvalidLetter)?);
-        let needed = LENGTH_PREFIX + content.len();
-        let size = LETTER_SIZES
-            .into_iter()
-            .find(|size| *size >= needed)
-            .ok_or(InvalidLetter)?;
-        let len = u16::try_from(content.len()).map_err(|_| InvalidLetter)?;
-
-        let mut padded = Zeroizing::new(Vec::with_capacity(size));
-        padded.extend_from_slice(&len.to_be_bytes());
-        padded.extend_from_slice(&content);
-        padded.resize(size, 0);
-        Ok(padded)
+        pad(&content, &LETTER_SIZES).ok_or(InvalidLetter)
     }
 
     pub fn decode(padded: &[u8]) -> Result<Self, InvalidLetter> {
-        if !LETTER_SIZES.contains(&padded.len()) {
-            return Err(InvalidLetter);
-        }
-        let (len, rest) = padded
-            .split_first_chunk::<LENGTH_PREFIX>()
-            .ok_or(InvalidLetter)?;
-        let (content, padding) = rest
-            .split_at_checked(usize::from(u16::from_be_bytes(*len)))
-            .ok_or(InvalidLetter)?;
-        if padding.iter().any(|byte| *byte != 0) {
-            return Err(InvalidLetter);
-        }
+        let content = unpad(padded, &LETTER_SIZES).ok_or(InvalidLetter)?;
         match postcard::take_from_bytes::<Self>(content) {
             Ok((letter, [])) if letter.olm_type <= 1 => Ok(letter),
             _ => Err(InvalidLetter),

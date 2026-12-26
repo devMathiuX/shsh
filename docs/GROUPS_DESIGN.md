@@ -1,6 +1,6 @@
 # Grupos: propuesta de diseño
 
-Estado: diseño para la versión 0.2.0. El 26 de diciembre de 2026 se decidió usar un buzón compartido por grupo, y admitir en un grupo a personas que no son contactos entre sí. A medida que se programe, su contenido pasa a `PROTOCOL.md` y `THREAT_MODEL.md`.
+Estado: diseño para la versión 0.2.0. El 26 de diciembre de 2026 se decidió usar un buzón compartido por grupo, y admitir en un grupo a personas que no son contactos entre sí. Las etapas 1 a 4 ya están programadas; cómo viaja cada cosa está en la sección 15 de `PROTOCOL.md`. A `THREAT_MODEL.md` pasa al terminar.
 
 Un grupo es una conversación de hasta 150 personas, con roles y permisos que se pueden cambiar. Todo sigue cifrado de extremo a extremo y por Tor. El servidor no recibe el nombre del grupo, los usuarios que lo forman ni sus roles, pero **sabe que es un grupo y cuántas personas lo leen**.
 
@@ -188,7 +188,7 @@ Desde el paso 2 esa persona no descarga ni escribe nada. Conserva lo que ya reci
   3. Cada cliente que lo recibe borra los mensajes, destruye las claves del grupo, lo quita de la lista y sale del buzón. La persona ve quién lo destruyó.
   4. El servidor elimina el buzón cuando salió el último lector, o a los 90 días de ausencia de los que falten. Borrarlo enseguida perdería el aviso para quienes están desconectados.
 
-La pantalla aclara que no alcanza a capturas, copias ni clientes modificados.
+La pantalla aclara que no alcanza a capturas, copias, clientes modificados ni a quienes ya habían salido del grupo.
 
 ## 6. Borrado
 

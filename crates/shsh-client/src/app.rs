@@ -1108,6 +1108,13 @@ impl App {
                     }
                     self.refresh_contacts();
                 }
+                // The interface does not show groups yet.
+                Event::GroupsChanged
+                | Event::GroupMessagesChanged(_)
+                | Event::Group(..)
+                | Event::GroupMissed(_)
+                | Event::Invited(_)
+                | Event::InvitationDeclined(_) => {}
                 Event::AccountRemoved => {
                     self.delete_files("notice-account-deleted");
                     return;
