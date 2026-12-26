@@ -197,7 +197,7 @@ Cada buzón tiene claves propias, sin relación con las de la cuenta. El cliente
 
 ### Buzones de grupo
 
-El servidor ya los admite; el cliente todavía no los usa. El diseño completo está en [GROUPS_DESIGN.md](GROUPS_DESIGN.md).
+Lo que viaja adentro está en la sección 15.
 
 - Cada mensaje se guarda una vez. De cada lector se guarda hasta dónde confirmó, y un mensaje se borra cuando lo confirmaron todos aquellos para quienes es.
 - Un lector nuevo recibe solo lo que llega después de sumarse.
@@ -253,8 +253,13 @@ El total se lleva al menor de estos tamaños: 256, 1024, 4096 u 8192 bytes. El r
 | `AccountDeleted` | último `seq` a borrar de cada participante | Sí |
 | `DeletionApplied` | hasta 32 `message_id` de órdenes cumplidas | No |
 | `SessionReset` | — | No |
+| `GroupInvite` | grupo, nombre, miembros, permisos | No |
+| `GroupDecline` | grupo | No |
+| `GroupKeys` | grupo, hasta 64 claves de un solo uso | Sí |
+| `GroupAccept` | grupo, clave de lectura | Sí |
+| `GroupWelcome` | grupo, una parte de los datos para entrar | Sí |
 
-`ContactAccept` es persistente porque, si venciera, no quedaría forma de responder.
+`ContactAccept` es persistente porque, si venciera, no quedaría forma de responder. Las tres de grupo lo son porque, sin ellas, quien aceptó sería un miembro que nunca puede entrar.
 
 Un cuerpo desconocido no se muestra. El cliente guarda el estado de la sesión, confirma la entrega y avisa que hace falta actualizar.
 
@@ -457,3 +462,50 @@ Los errores no incluyen texto libre, claves, usuarios ni contenido. `malformed`,
 La aplicación se bloquea con `/bloquear` o tras 5 minutos sin usar el teclado. `/autobloqueo` cambia ese tiempo, entre 1 y 60 minutos, y no se puede desactivar. El tiempo se mide con dos relojes y vale el que más avanzó, para que suspender el equipo también cuente.
 
 Al bloquear, el cliente cierra todas las conexiones y los circuitos de Tor, y elimina de la memoria las claves y los mensajes. No recibe ni confirma nada mientras está bloqueado, y el servidor conserva los pendientes hasta su vencimiento. Al desbloquear, vuelve a conectarse y procesa lo pendiente.
+
+## 15. Grupos
+
+El núcleo ya los usa; la interfaz todavía no los muestra. El porqué de cada decisión está en [GROUPS_DESIGN.md](GROUPS_DESIGN.md).
+
+### Dentro del sobre
+
+Una carta de grupo lleva el autor, cómo está cifrada (Megolm, o uno de los dos tipos de mensaje Olm) y el texto cifrado. Los rellenos son los mismos que en un chat de a dos. El dominio del sobre es el de la sección 6, con `group` y el identificador del buzón.
+
+El contenido repite el grupo, el remitente y su clave Ed25519, y agrega `message_id`, `seq`, la hora y el SHA-256 del último cambio que conoce el autor. Si es para una sola persona, lleva también la clave Ed25519 de esa persona.
+
+| Cuerpo | Cifrado | Para qué |
+|---|---|---|
+| `Text` | Megolm | Un mensaje |
+| `Changes` | Megolm u Olm | Hasta 16 cambios firmados seguidos |
+| `Newcomer` | Megolm | Cómo escribirle a quien acaba de entrar |
+| `Key` | Olm | La clave Megolm de quien la manda, desde el próximo mensaje |
+| `NeedKey` | Olm | Pedir esa clave |
+| `NeedChanges` | Olm | Pedir los cambios que faltan |
+| `Access` | Olm | El permiso y la clave de sobre nuevos y, para un admin, la de gestión |
+
+Un cuerpo que lleva claves y no dice para quién es se rechaza. Todos son persistentes, menos `Text`.
+
+### Claves
+
+- Cada miembro cambia su clave Megolm a los 100 mensajes, a los 7 días y cuando alguien deja el grupo.
+- Cada mensaje de una clave se lee una sola vez.
+- Quien todavía no tiene sesión con alguien le debe su clave desde el momento en que entró. Así, lo que se escribe mientras tanto se puede leer después.
+- Si un miembro no se conecta en 10 minutos, se le pide al servidor una clave suya para empezar la sesión.
+- La identidad de quien no es contacto se consulta al servidor en un momento al azar de las 24 horas siguientes. Si no coincide con la que firmó el grupo, esa persona no recibe más claves y se avisa.
+
+### Lo que no se puede leer todavía
+
+Si falta la clave del autor o un cambio que él conocía, la carta se guarda cifrada y se pide lo que falta. Se guardan hasta 100 por grupo y 25 por autor. Tras una hora se juzga con lo que se sabe.
+
+### Cambio de acceso
+
+Cuando alguien deja el grupo, un admin prepara un permiso y una clave de sobre nuevos, y los guarda antes de pedirle nada al servidor. Si la conexión se corta, repite el mismo pedido.
+
+- Espera hasta 60 segundos a que salga lo que tenía escrito, para que la persona afectada también reciba el aviso.
+- Si quien deja el grupo o el rol era admin, cambia también la clave de gestión.
+- Quien escribe con un permiso viejo recibe `auth_failed` y guarda su mensaje hasta tener el nuevo.
+- Quien sale por su cuenta espera hasta 60 segundos a que los demás tengan la clave para leer su despedida, y después se quita del buzón.
+
+### Conexiones
+
+Cada grupo usa una conexión para leer y otra para escribir. Crear el buzón, cambiar el acceso y salir usan una propia, que se cierra al terminar. Rigen los tiempos de la sección 1.

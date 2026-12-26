@@ -1,6 +1,6 @@
 # Grupos: propuesta de diseño
 
-Estado: diseño para la versión 0.2.0. El 26 de diciembre de 2026 se decidió usar un buzón compartido por grupo, y admitir en un grupo a personas que no son contactos entre sí. A medida que se programe, su contenido pasa a `PROTOCOL.md` y `THREAT_MODEL.md`.
+Estado: diseño para la versión 0.2.0. El 26 de diciembre de 2026 se decidió usar un buzón compartido por grupo, y admitir en un grupo a personas que no son contactos entre sí. Las etapas 1 a 3 ya están programadas; cómo viaja cada cosa está en la sección 15 de `PROTOCOL.md`. A `THREAT_MODEL.md` pasa al terminar.
 
 Un grupo es una conversación de hasta 150 personas, con roles y permisos que se pueden cambiar. Todo sigue cifrado de extremo a extremo y por Tor. El servidor no recibe el nombre del grupo, los usuarios que lo forman ni sus roles, pero **sabe que es un grupo y cuántas personas lo leen**.
 

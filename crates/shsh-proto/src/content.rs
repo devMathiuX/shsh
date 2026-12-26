@@ -135,9 +135,17 @@ impl Body {
     /// Whether the server keeps it until the recipient collects it, however long it takes.
     ///
     /// Besides the orders, that is needed for an acceptance: without the mailbox that it
-    /// carries, the messages that come after could not be answered.
+    /// carries, the messages that come after could not be answered. In the same way, whoever
+    /// agreed to be in a group would be a member who can never enter.
     pub fn is_persistent(&self) -> bool {
-        self.is_order() || matches!(self, Self::ContactAccept { .. })
+        self.is_order()
+            || matches!(
+                self,
+                Self::ContactAccept { .. }
+                    | Self::GroupKeys { .. }
+                    | Self::GroupAccept { .. }
+                    | Self::GroupWelcome { .. }
+            )
     }
 
     /// Whether it asks to delete something.
