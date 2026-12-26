@@ -6,6 +6,7 @@ pub mod clock;
 pub mod config;
 mod connection;
 mod database;
+mod groups;
 mod hub;
 mod limits;
 mod server;

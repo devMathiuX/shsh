@@ -14,10 +14,12 @@ pub enum Subject {
     NewConnections,
     NewAccounts,
     NewMailboxes,
+    NewGroups,
     Lookups(Username),
     OneTimeKeys(Username),
     Requests(Username),
     Writes(MailboxId),
+    GroupWrites(MailboxId),
 }
 
 /// How long to wait before trying again.

@@ -27,6 +27,8 @@ pub enum Inbox {
     /// The contact requests of an account.
     Requests(Username),
     Mailbox(MailboxId),
+    /// The mailbox of a group, for the reader with this key.
+    Group(MailboxId, [u8; 32]),
 }
 
 struct Entry {
@@ -54,6 +56,11 @@ impl Hub {
         if connected.get(inbox).is_some_and(|entry| entry.id == id) {
             connected.remove(inbox);
         }
+    }
+
+    /// Ends the connection that reads it, if any.
+    pub fn end(&self, inbox: &Inbox) {
+        self.lock().remove(inbox);
     }
 
     pub fn notify(&self, inbox: &Inbox, event: Event) {

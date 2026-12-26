@@ -17,7 +17,9 @@ const EXPIRATION_MS: u64 = 7 * DAY_MS;
 /// Nobody else can tell which mailboxes were abandoned.
 const UNOPENED_DAYS: i64 = 365;
 const MAX_STORED_KEYS: usize = 100;
-const SCHEMA_VERSION: i64 = 2;
+/// The version that the server of 0.1.0 creates. New databases also start with it.
+const FIRST_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 const SCHEMA: &str = "
 CREATE TABLE accounts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -74,6 +76,40 @@ CREATE TABLE deleted_usernames (
 ) STRICT, WITHOUT ROWID;
 ";
 
+/// What version 3 added.
+const GROUPS: &str = "
+CREATE TABLE groups (
+    id BLOB PRIMARY KEY,
+    manage_key BLOB NOT NULL,
+    permit_hash BLOB NOT NULL
+) STRICT, WITHOUT ROWID;
+CREATE TABLE group_readers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    group_id BLOB NOT NULL REFERENCES groups (id) ON DELETE CASCADE,
+    key BLOB NOT NULL,
+    -- The position of the last letter that it is done with.
+    cursor INTEGER NOT NULL,
+    opened_on_day INTEGER NOT NULL,
+    missed INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (group_id, key)
+) STRICT;
+CREATE INDEX group_readers_by_cursor ON group_readers (group_id, cursor);
+CREATE TABLE group_letters (
+    position INTEGER PRIMARY KEY AUTOINCREMENT,
+    queue_id BLOB NOT NULL UNIQUE,
+    delivery_id BLOB NOT NULL,
+    group_id BLOB NOT NULL REFERENCES groups (id) ON DELETE CASCADE,
+    -- The only one it is for, if it is not for everyone.
+    reader_id INTEGER REFERENCES group_readers (id) ON DELETE CASCADE,
+    received_at_ms INTEGER NOT NULL,
+    persistent INTEGER NOT NULL,
+    sealed BLOB NOT NULL,
+    UNIQUE (group_id, delivery_id)
+) STRICT;
+CREATE INDEX group_letters_by_group ON group_letters (group_id, persistent, position);
+CREATE INDEX group_letters_by_reader ON group_letters (reader_id);
+";
+
 #[derive(Debug, thiserror::Error)]
 pub enum DatabaseError {
     #[error("the database failed: {0}")]
@@ -84,10 +120,10 @@ pub enum DatabaseError {
     Random,
 }
 
-type Result<T> = std::result::Result<T, DatabaseError>;
+pub(crate) type Result<T> = std::result::Result<T, DatabaseError>;
 
 pub struct Database {
-    connection: Connection,
+    pub(crate) connection: Connection,
     name_key: [u8; 32],
 }
 
@@ -119,6 +155,8 @@ pub enum Enqueued {
     Unknown,
     QueueFull,
     PersistentQuota,
+    /// The only reader it was for is not in the group.
+    UnknownReader,
 }
 
 /// The keys that whoever writes to an account needs.
@@ -143,15 +181,17 @@ impl Database {
         connection.pragma_update(None, "foreign_keys", "ON")?;
 
         let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        match version {
-            0 => {
-                let transaction = connection.transaction()?;
+        if !matches!(version, 0 | FIRST_VERSION..=SCHEMA_VERSION) {
+            return Err(DatabaseError::UnsupportedVersion);
+        }
+        if version < SCHEMA_VERSION {
+            let transaction = connection.transaction()?;
+            if version == 0 {
                 transaction.execute_batch(SCHEMA)?;
-                transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-                transaction.commit()?;
             }
-            SCHEMA_VERSION => {}
-            _ => return Err(DatabaseError::UnsupportedVersion),
+            transaction.execute_batch(GROUPS)?;
+            transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            transaction.commit()?;
         }
         Ok(Self {
             connection,
@@ -473,25 +513,22 @@ impl Database {
                  ORDER BY position LIMIT ?4",
                 id,
             ),
+            Inbox::Group(group, reader) => {
+                return self.group_pending(group, reader, position, limit, now_ms);
+            }
         };
         let mut statement = self.connection.prepare(sql)?;
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let rows = statement.query_map(
             params![owner, position, expired_before(now_ms), limit],
-            |row| {
-                Ok(Pending {
-                    position: row.get(0)?,
-                    queue_id: u64::from_be_bytes(row.get(1)?),
-                    delivery_id: row.get(2)?,
-                    sealed: row.get(3)?,
-                })
-            },
+            read_pending,
         )?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Deletes what was collected, but only from `inbox`.
-    pub fn acknowledge(&mut self, inbox: &Inbox, queue_ids: &[u64]) -> Result<()> {
+    /// Notes what was collected, but only from `inbox`. Everything up to the position `done`
+    /// was.
+    pub fn acknowledge(&mut self, inbox: &Inbox, queue_ids: &[u64], done: i64) -> Result<()> {
         let (sql, owner): (_, &dyn rusqlite::ToSql) = match inbox {
             Inbox::Requests(username) => (
                 "DELETE FROM requests WHERE queue_id = ?1
@@ -502,6 +539,7 @@ impl Database {
                 "DELETE FROM letters WHERE queue_id = ?1 AND mailbox = ?2",
                 id,
             ),
+            Inbox::Group(group, reader) => return self.advance_reader(group, reader, done),
         };
         let transaction = self
             .connection
@@ -545,6 +583,7 @@ impl Database {
             "DELETE FROM mailboxes WHERE opened_on_day < ?1",
             [day(now_ms).saturating_sub(UNOPENED_DAYS)],
         )?;
+        self.clean_groups(now_ms)?;
         self.connection
             .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
         Ok(())
@@ -560,6 +599,15 @@ impl Database {
         mac.update(username.as_str().as_bytes());
         mac.finalize().into_bytes().into()
     }
+}
+
+pub(crate) fn read_pending(row: &rusqlite::Row<'_>) -> rusqlite::Result<Pending> {
+    Ok(Pending {
+        position: row.get(0)?,
+        queue_id: u64::from_be_bytes(row.get(1)?),
+        delivery_id: row.get(2)?,
+        sealed: row.get(3)?,
+    })
 }
 
 fn find_account(connection: &Connection, username: &Username) -> Result<Option<Account>> {
@@ -627,20 +675,20 @@ fn find_published(
 }
 
 /// Random, so it does not reveal how many messages go through the server.
-fn new_queue_id() -> Result<[u8; 8]> {
+pub(crate) fn new_queue_id() -> Result<[u8; 8]> {
     let mut id = [0; 8];
     getrandom::fill(&mut id).map_err(|_| DatabaseError::Random)?;
     Ok(id)
 }
 
-fn day(ms: u64) -> i64 {
+pub(crate) fn day(ms: u64) -> i64 {
     to_sql_time(ms / DAY_MS)
 }
 
-fn expired_before(now_ms: u64) -> i64 {
+pub(crate) fn expired_before(now_ms: u64) -> i64 {
     to_sql_time(now_ms.saturating_sub(EXPIRATION_MS))
 }
 
-fn to_sql_time(ms: u64) -> i64 {
+pub(crate) fn to_sql_time(ms: u64) -> i64 {
     i64::try_from(ms).unwrap_or(i64::MAX)
 }

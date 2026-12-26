@@ -8,6 +8,7 @@ use std::{sync::Arc, time::Duration};
 
 use axum::extract::ws::{Message, WebSocket};
 use shsh_core::{
+    group_mailbox::{GroupPurpose, check_group_challenge},
     identity::{Purpose, VerifiedIdentity},
     mailbox::{MailboxPurpose, check_mailbox_challenge, hash_permit},
 };
@@ -27,6 +28,7 @@ use tokio::{
 
 use crate::{
     database::{Account, DatabaseError, Enqueued, NewLetter, Published},
+    groups::{Added, GroupUpdate, NewGroup, ReaderKey},
     hub::{Event, Inbox},
     limits::{Bucket, RetryAfterSecs, Subject},
     server::Shared,
@@ -87,6 +89,9 @@ enum Purposed {
     Reader(MailboxId),
     Writer(MailboxId),
     Lookup(Username),
+    GroupReader(MailboxId, ReaderKey),
+    GroupWriter(MailboxId),
+    GroupManager(MailboxId),
 }
 
 struct Connection {
@@ -105,8 +110,8 @@ struct Reading {
     inbox: Inbox,
     id: u64,
     events: mpsc::Receiver<Event>,
-    /// What was delivered here and the client has not acknowledged.
-    in_flight: Vec<u64>,
+    /// What was delivered here and the client has not acknowledged, with its position.
+    in_flight: Vec<(u64, i64)>,
     /// The last thing of the inbox that was delivered here.
     position: i64,
 }
@@ -117,6 +122,14 @@ impl Reading {
             Some(reading) => reading.events.recv().await,
             None => std::future::pending().await,
         }
+    }
+
+    /// The position up to which nothing is left to acknowledge.
+    fn done(&self) -> i64 {
+        let positions = self.in_flight.iter().map(|(_, position)| *position);
+        positions
+            .min()
+            .map_or(self.position, |first| first.saturating_sub(1))
     }
 }
 
@@ -150,7 +163,9 @@ impl Connection {
         loop {
             self.deliver().await?;
             let started = match self.purpose {
-                Some(Purposed::Account(_) | Purposed::Reader(_)) => self.reading.is_some(),
+                Some(Purposed::Account(_) | Purposed::Reader(_) | Purposed::GroupReader(..)) => {
+                    self.reading.is_some()
+                }
                 Some(_) => true,
                 None => false,
             };
@@ -160,7 +175,7 @@ impl Connection {
                     Some(Event::KeysLow(one_time_keys)) => {
                         self.send(None, ServerMessage::KeysLow { one_time_keys }).await?;
                     }
-                    None => return self.fail(None, ErrorCode::SessionReplaced).await,
+                    None => return self.end_reading().await,
                 },
                 message = self.socket.recv() => {
                     last_seen = Instant::now();
@@ -207,7 +222,11 @@ impl Connection {
     async fn handle(&mut self, frame: ClientFrame) -> Result<(), Closed> {
         let request = Some(frame.request_id);
         match self.fulfill(frame.message).await {
-            Ok(answer @ (ServerMessage::AccountRemoved | ServerMessage::MailboxRemoved)) => {
+            Ok(
+                answer @ (ServerMessage::AccountRemoved
+                | ServerMessage::MailboxRemoved
+                | ServerMessage::GroupRemoved),
+            ) => {
                 self.send(request, answer).await?;
                 self.close().await
             }
@@ -359,13 +378,153 @@ impl Connection {
 
             ClientMessage::Ack { queue_ids } => {
                 let reading = self.reading.as_mut().ok_or(ErrorCode::Malformed)?;
-                reading.in_flight.retain(|id| !queue_ids.contains(id));
-                let inbox = reading.inbox.clone();
+                reading.in_flight.retain(|(id, _)| !queue_ids.contains(id));
+                let (inbox, done) = (reading.inbox.clone(), reading.done());
                 self.shared
-                    .with_database(move |database| database.acknowledge(&inbox, &queue_ids))
+                    .with_database(move |database| database.acknowledge(&inbox, &queue_ids, done))
                     .await?;
                 Ok(ServerMessage::Acked)
             }
+
+            message @ (ClientMessage::CreateGroup { .. }
+            | ClientMessage::OpenGroup { .. }
+            | ClientMessage::LeaveGroup { .. }
+            | ClientMessage::AddReader { .. }
+            | ClientMessage::UpdateGroup { .. }
+            | ClientMessage::DeleteGroup { .. }
+            | ClientMessage::WriteGroup { .. }) => self.fulfill_for_group(message).await,
+        }
+    }
+
+    async fn fulfill_for_group(
+        &mut self,
+        message: ClientMessage,
+    ) -> Result<ServerMessage, Refusal> {
+        match message {
+            ClientMessage::CreateGroup {
+                group,
+                manage_key,
+                reader,
+                permit_hash,
+                challenge_signature,
+            } => {
+                self.is_for(Purposed::GroupManager(group))?;
+                let purpose = GroupPurpose::Create {
+                    reader: &reader,
+                    permit_hash: &permit_hash,
+                };
+                self.check_group(&group, &manage_key, purpose, &challenge_signature)?;
+                let group = NewGroup {
+                    id: group,
+                    manage_key,
+                    reader,
+                    permit_hash,
+                };
+                self.create_group(group).await
+            }
+            ClientMessage::OpenGroup {
+                group,
+                reader,
+                challenge_signature,
+            } => {
+                self.is_for(Purposed::GroupReader(group, reader))?;
+                let purpose = GroupPurpose::Open;
+                self.check_group(&group, &reader, purpose, &challenge_signature)?;
+                self.open_group(group, reader).await
+            }
+            ClientMessage::LeaveGroup {
+                group,
+                reader,
+                challenge_signature,
+            } => {
+                self.is_for(Purposed::GroupReader(group, reader))?;
+                let purpose = GroupPurpose::Leave;
+                self.check_group(&group, &reader, purpose, &challenge_signature)?;
+                self.shared
+                    .with_database(move |database| database.leave_group(&group, &reader))
+                    .await?;
+                self.shared.hub.end(&Inbox::Group(group, reader));
+                Ok(ServerMessage::GroupRemoved)
+            }
+            ClientMessage::AddReader {
+                group,
+                permit,
+                reader,
+            } => {
+                self.is_for(Purposed::GroupWriter(group))?;
+                self.check_group_permit(group, &permit).await?;
+                let now_ms = self.shared.clock.now_ms();
+                let added = self
+                    .shared
+                    .with_database(move |database| database.add_reader(&group, &reader, now_ms))
+                    .await?;
+                match added {
+                    Added::Yes => Ok(ServerMessage::GroupChanged),
+                    Added::UnknownGroup => Err(ErrorCode::UnknownMailbox.into()),
+                    Added::Full => Err(ErrorCode::GroupFull.into()),
+                }
+            }
+            ClientMessage::UpdateGroup {
+                group,
+                readers,
+                permit_hash,
+                manage_key,
+                challenge_signature,
+            } => {
+                self.is_for(Purposed::GroupManager(group))?;
+                let current = self.manage_key(group).await?;
+                let purpose = GroupPurpose::Update {
+                    readers: &readers,
+                    permit_hash: &permit_hash,
+                    manage_key: &manage_key,
+                };
+                self.check_group(&group, &current, purpose, &challenge_signature)?;
+                let update = GroupUpdate {
+                    readers,
+                    permit_hash,
+                    manage_key,
+                };
+                let removed = self
+                    .shared
+                    .with_database(move |database| database.update_group(&group, &update))
+                    .await?;
+                self.end_readers(group, removed);
+                Ok(ServerMessage::GroupChanged)
+            }
+            ClientMessage::DeleteGroup {
+                group,
+                challenge_signature,
+            } => {
+                self.is_for(Purposed::GroupManager(group))?;
+                let current = self.manage_key(group).await?;
+                let purpose = GroupPurpose::Delete;
+                self.check_group(&group, &current, purpose, &challenge_signature)?;
+                let readers = self
+                    .shared
+                    .with_database(move |database| database.delete_group(&group))
+                    .await?;
+                self.end_readers(group, readers);
+                Ok(ServerMessage::GroupRemoved)
+            }
+            ClientMessage::WriteGroup {
+                group,
+                permit,
+                delivery_id,
+                persistent,
+                only,
+                sealed,
+            } => {
+                self.is_for(Purposed::GroupWriter(group))?;
+                self.check_group_permit(group, &permit).await?;
+                let letter = NewLetter {
+                    mailbox: group,
+                    delivery_id,
+                    persistent,
+                    sealed,
+                };
+                self.write_group(letter, only).await
+            }
+            _ => Err(ErrorCode::Malformed.into()),
         }
     }
 
@@ -613,7 +772,136 @@ impl Connection {
         self.stored(result, &Inbox::Mailbox(mailbox))
     }
 
+    // Groups.
+
+    /// Uses up the challenge, whatever the result.
+    fn check_group(
+        &mut self,
+        group: &MailboxId,
+        key: &[u8; 32],
+        purpose: GroupPurpose<'_>,
+        signature: &Signature,
+    ) -> Result<(), Refusal> {
+        let challenge = self.take_challenge()?;
+        let server = &self.shared.config.server_name;
+        check_group_challenge(server, group, key, purpose, &challenge, signature)
+            .map_err(|_| ErrorCode::AuthFailed.into())
+    }
+
+    async fn manage_key(&mut self, group: MailboxId) -> Result<[u8; 32], Refusal> {
+        let key = self
+            .shared
+            .with_database(move |database| database.manage_key(&group))
+            .await?;
+        Ok(key.ok_or(ErrorCode::UnknownMailbox)?)
+    }
+
+    /// What is spent of the limit is counted after checking the permit, so that a stranger
+    /// cannot use it up.
+    async fn check_group_permit(
+        &mut self,
+        group: MailboxId,
+        permit: &Secret,
+    ) -> Result<(), Refusal> {
+        let expected = self
+            .shared
+            .with_database(move |database| database.group_permit_hash(&group))
+            .await?
+            .ok_or(ErrorCode::UnknownMailbox)?;
+        if hash_permit(permit) != expected {
+            return Err(ErrorCode::AuthFailed.into());
+        }
+        let rate = self.shared.config.limits.writes_per_group;
+        Ok(self.take(Subject::GroupWrites(group), rate)?)
+    }
+
+    async fn create_group(&mut self, group: NewGroup) -> Result<ServerMessage, Refusal> {
+        self.take(Subject::NewGroups, self.shared.config.limits.new_groups)?;
+        let now_ms = self.shared.clock.now_ms();
+        let created = self
+            .shared
+            .with_database(move |database| database.create_group(&group, now_ms))
+            .await?;
+        if created {
+            Ok(ServerMessage::GroupChanged)
+        } else {
+            Err(ErrorCode::AuthFailed.into())
+        }
+    }
+
+    async fn open_group(
+        &mut self,
+        group: MailboxId,
+        reader: ReaderKey,
+    ) -> Result<ServerMessage, Refusal> {
+        let now_ms = self.shared.clock.now_ms();
+        let missed = self
+            .shared
+            .with_database(move |database| database.open_group(&group, &reader, now_ms))
+            .await?
+            .ok_or(ErrorCode::UnknownMailbox)?;
+        self.start_reading(Inbox::Group(group, reader));
+        Ok(ServerMessage::GroupOpened { missed })
+    }
+
+    fn end_readers(&self, group: MailboxId, readers: Vec<ReaderKey>) {
+        for reader in readers {
+            self.shared.hub.end(&Inbox::Group(group, reader));
+        }
+    }
+
+    async fn write_group(
+        &mut self,
+        letter: NewLetter,
+        only: Option<ReaderKey>,
+    ) -> Result<ServerMessage, Refusal> {
+        let group = letter.mailbox;
+        let limits = self.shared.config.limits.clone();
+        let now_ms = self.shared.clock.now_ms();
+        let (result, readers) = self
+            .shared
+            .with_database(move |database| {
+                let result = database.enqueue_for_group(&letter, only.as_ref(), &limits, now_ms)?;
+                let readers = match only {
+                    Some(reader) => vec![reader],
+                    None => database.group_readers(&group)?,
+                };
+                Ok::<_, DatabaseError>((result, readers))
+            })
+            .await?;
+        match result {
+            Enqueued::Stored => {
+                for reader in readers {
+                    let inbox = Inbox::Group(group, reader);
+                    self.shared.hub.notify(&inbox, Event::Mail);
+                }
+                Ok(ServerMessage::Accepted)
+            }
+            Enqueued::Unknown => Err(ErrorCode::UnknownMailbox.into()),
+            Enqueued::UnknownReader => Err(ErrorCode::UnknownReader.into()),
+            Enqueued::QueueFull => Err(ErrorCode::QueueFull.into()),
+            Enqueued::PersistentQuota => Err(ErrorCode::PersistentQuota.into()),
+        }
+    }
+
     // What waits to be collected.
+
+    /// Says why this connection is not the one that reads anymore.
+    async fn end_reading<T>(&mut self) -> Result<T, Closed> {
+        let mut code = ErrorCode::SessionReplaced;
+        if let Some(Purposed::GroupReader(group, reader)) = self.purpose {
+            let is_reader = self
+                .shared
+                .with_database(move |database| database.is_reader(&group, &reader))
+                .await;
+            match is_reader {
+                Ok(true) => {}
+                Ok(false) => code = ErrorCode::UnknownMailbox,
+                Err(_) => code = ErrorCode::Internal,
+            }
+        }
+        self.fail(None, code).await
+    }
 
     fn stored(&self, result: Enqueued, inbox: &Inbox) -> Result<ServerMessage, Refusal> {
         match result {
@@ -623,7 +911,7 @@ impl Connection {
             }
             Enqueued::QueueFull => Err(ErrorCode::QueueFull.into()),
             Enqueued::PersistentQuota => Err(ErrorCode::PersistentQuota.into()),
-            Enqueued::Unknown => Err(ErrorCode::Internal.into()),
+            Enqueued::Unknown | Enqueued::UnknownReader => Err(ErrorCode::Internal.into()),
         }
     }
 
@@ -663,7 +951,7 @@ impl Connection {
             for message in pending {
                 if let Some(reading) = &mut self.reading {
                     reading.position = message.position;
-                    reading.in_flight.push(message.queue_id);
+                    reading.in_flight.push((message.queue_id, message.position));
                 }
                 self.send(
                     None,
