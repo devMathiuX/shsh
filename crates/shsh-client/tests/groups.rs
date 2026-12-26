@@ -6,9 +6,11 @@ mod device;
 
 use common::{TestServer, now_ms};
 use device::{Cut, Device, PATIENCE};
+use futures_util::SinkExt;
 use shsh_core::{group_chat::GroupNews, group_deletion::ClearGroup, profile::Delivery};
 use shsh_proto::group::{Action, GroupId, GroupName, GroupState, Role};
 use tokio::time::Instant;
+use tokio_tungstenite::tungstenite::Message;
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
@@ -67,7 +69,11 @@ impl World {
     ) {
         let start = Instant::now();
         while !done(&mut self.people) {
-            assert!(start.elapsed() < PATIENCE, "it never happened: {what}");
+            let refused: Vec<_> = self.people.iter().map(|p| p.refused).collect();
+            assert!(
+                start.elapsed() < PATIENCE,
+                "it never happened: {what}, {refused:?}"
+            );
             for index in connected {
                 self.people[*index].step().await;
             }
@@ -502,4 +508,38 @@ async fn members_change_although_the_connections_end_at_every_stage() {
             break;
         }
     }
+}
+
+/// The server can process what an old connection sent after the new one is ready, and
+/// then it believes that the old one is the latest.
+#[tokio::test]
+async fn a_late_connection_does_not_replace_the_next_one_forever() {
+    let mut world = World::full(&["ana", "beto"]).await;
+    let group = world.group;
+    let beto = &mut world.people[1];
+    beto.disconnect();
+    beto.slow_openings = Some(Vec::new());
+    world
+        .run_until("it is on its way", |people| {
+            let slow = people[1].slow_openings.as_ref();
+            slow.is_some_and(|slow| !slow.is_empty())
+        })
+        .await;
+    let beto = &mut world.people[1];
+    let slow = beto.slow_openings.take().unwrap();
+    beto.disconnect();
+    beto.restart();
+    world.say(0, "primero");
+    world.all_have(&[0, 1], &["ana: primero"]).await;
+    for (mut socket, frame) in slow {
+        socket.send(Message::Binary(frame.into())).await.unwrap();
+        // Its program ended, so nobody reads the answer.
+        drop(socket);
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    world.say(0, "segundo");
+    world
+        .all_have(&[0, 1], &["ana: primero", "ana: segundo"])
+        .await;
+    assert!(texts(&mut world.people[1], &group).len() == 2);
 }

@@ -41,6 +41,9 @@ use crate::{
 
 /// Wait before trying again what the server refused without saying for how long.
 const DEFAULT_PAUSE_MS: u64 = 60_000;
+/// A connection that is replaced sooner than this after opening is opened again. Another
+/// copy of the profile would replace it later too, and then it stops.
+const REPLACED_AGAIN_MS: u64 = 10_000;
 /// Without deliveries for this long, the server has nothing else waiting.
 const QUIET_MS: u64 = 30_000;
 /// How long a connection to write to a contact stays open without being used.
@@ -224,6 +227,7 @@ struct Connection {
     accepted: bool,
     /// Whether it waits for an answer before doing anything else.
     busy: bool,
+    opened_at_ms: u64,
     last_use_ms: u64,
     /// For an account: the one-time keys that the server has, if it said it.
     one_time_keys: Option<u32>,
@@ -1200,6 +1204,16 @@ impl Engine {
     ) -> Result<()> {
         let asked = retry_after_secs.map(|secs| u64::from(secs) * 1000);
         let until_ms = now_ms.saturating_add(asked.unwrap_or(DEFAULT_PAUSE_MS));
+        // The server may still have been processing what an older connection of this same
+        // program sent before it was lost.
+        let is_recent = self
+            .links
+            .get(&link)
+            .is_some_and(|c| now_ms.saturating_sub(c.opened_at_ms) < REPLACED_AGAIN_MS);
+        if code == ErrorCode::SessionReplaced && is_recent {
+            self.fail_link(link, now_ms, 0);
+            return Ok(());
+        }
         let is_final = match code {
             // Another copy of this profile has the mailboxes now.
             ErrorCode::UnsupportedVersion | ErrorCode::SessionReplaced => true,
@@ -1664,6 +1678,7 @@ impl Connection {
             ready: false,
             accepted: false,
             busy: false,
+            opened_at_ms: now_ms,
             last_use_ms: now_ms,
             one_time_keys: None,
             sealing_key: None,

@@ -12,7 +12,7 @@ use shsh_core::{
 };
 use shsh_proto::{
     names::Username,
-    transport::{ClientFrame, ClientMessage},
+    transport::{ClientFrame, ClientMessage, ErrorCode},
 };
 use tempfile::TempDir;
 use tokio::{net::TcpStream, time::sleep};
@@ -21,7 +21,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungsten
 use super::common::{PASSWORD, TestServer, now_ms};
 
 pub const PATIENCE: Duration = Duration::from_secs(30);
-type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+pub type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Cut {
@@ -38,10 +38,14 @@ pub struct Device {
     pub address: String,
     /// Frames, in either direction, until the cut.
     pub cut: Option<(usize, Cut)>,
+    /// Keeps what opens a group from reaching the server, with its connection.
+    pub slow_openings: Option<Vec<(Socket, Vec<u8>)>>,
     /// Damages the next message on its way out.
     pub damage_next: bool,
     pub notices: Vec<Notice>,
     pub group_news: Vec<GroupNews>,
+    /// Why the engine does not connect any more.
+    pub refused: Option<ErrorCode>,
     /// Whether the server confirmed that it deleted the account.
     pub is_removed: bool,
     pub ahead_ms: u64,
@@ -62,9 +66,11 @@ impl Device {
             sockets: HashMap::new(),
             address: format!("ws://{}/v2/ws", server.name),
             cut: None,
+            slow_openings: None,
             damage_next: false,
             notices: Vec::new(),
             group_news: Vec::new(),
+            refused: None,
             is_removed: false,
             ahead_ms: 0,
             last_tick_ms: 0,
@@ -93,6 +99,13 @@ impl Device {
         self.ahead_ms += 60_000;
     }
 
+    /// Only what reached the disk remains.
+    pub fn restart(&mut self) {
+        self.engine = None;
+        let profile = Profile::open(&self.path(), &PASSWORD.into()).unwrap();
+        self.engine = Some(Engine::with_schedule(profile, Schedule::AT_ONCE));
+    }
+
     /// Whether this frame gets through. If it does not, everything ends here.
     pub fn passes(&mut self) -> bool {
         match &mut self.cut {
@@ -101,9 +114,7 @@ impl Device {
                 self.cut = None;
                 self.disconnect();
                 if cut == Cut::Program {
-                    self.engine = None;
-                    let profile = Profile::open(&self.path(), &PASSWORD.into()).unwrap();
-                    self.engine = Some(Engine::with_schedule(profile, Schedule::AT_ONCE));
+                    self.restart();
                 }
                 false
             }
@@ -140,6 +151,14 @@ impl Device {
                     }
                     if !self.passes() {
                         return;
+                    }
+                    if let Some(slow) = &mut self.slow_openings
+                        && let Ok(sent) = ClientFrame::decode(&frame)
+                        && matches!(sent.message, ClientMessage::OpenGroup { .. })
+                        && let Some(socket) = self.sockets.remove(&link)
+                    {
+                        slow.push((socket, frame));
+                        continue;
                     }
                     // It could be for one that was just cut.
                     let Some(socket) = self.sockets.get_mut(&link) else {
@@ -180,6 +199,7 @@ impl Device {
         while let Some(event) = self.engine().next_event() {
             match event {
                 Event::Notice(notice) => self.notices.push(notice),
+                Event::Refused(code) => self.refused = Some(code),
                 Event::AccountRemoved => self.is_removed = true,
                 Event::Group(_, news) => self.group_news.push(news),
                 _ => {}
