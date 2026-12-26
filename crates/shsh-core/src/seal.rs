@@ -8,7 +8,8 @@ use hpke::{
     kdf::HkdfSha256, kem::X25519HkdfSha256, single_shot_open, single_shot_seal,
 };
 use shsh_proto::{
-    mailbox::{Letter, MailboxId, SEAL_OVERHEAD, Secret, is_sealed_size},
+    group_content::GroupLetter,
+    mailbox::{InvalidLetter, Letter, MailboxId, SEAL_OVERHEAD, Secret, is_sealed_size},
     names::{ServerName, Username},
     signing,
 };
@@ -20,6 +21,32 @@ type Kem = X25519HkdfSha256;
 
 const KEY_LEN: usize = 32;
 
+/// What can go inside a seal, padded so that its size says little.
+pub trait Sealable: Sized {
+    fn pad(&self) -> std::result::Result<Zeroizing<Vec<u8>>, InvalidLetter>;
+    fn unpad(padded: &[u8]) -> std::result::Result<Self, InvalidLetter>;
+}
+
+impl Sealable for Letter {
+    fn pad(&self) -> std::result::Result<Zeroizing<Vec<u8>>, InvalidLetter> {
+        self.encode()
+    }
+
+    fn unpad(padded: &[u8]) -> std::result::Result<Self, InvalidLetter> {
+        Self::decode(padded)
+    }
+}
+
+impl Sealable for GroupLetter {
+    fn pad(&self) -> std::result::Result<Zeroizing<Vec<u8>>, InvalidLetter> {
+        self.encode()
+    }
+
+    fn unpad(padded: &[u8]) -> std::result::Result<Self, InvalidLetter> {
+        Self::decode(padded)
+    }
+}
+
 /// Where a letter goes. What is sealed for one place cannot be opened as if it came from
 /// another.
 #[derive(Clone, Copy, Debug)]
@@ -27,6 +54,8 @@ pub enum Destination<'a> {
     Mailbox(&'a MailboxId),
     /// The contact requests of an account.
     Requests(&'a Username),
+    /// The mailbox that a group shares.
+    Group(&'a MailboxId),
 }
 
 impl Destination<'_> {
@@ -34,6 +63,7 @@ impl Destination<'_> {
         let (kind, name): (&str, &[u8]) = match self {
             Self::Mailbox(id) => ("mailbox", id),
             Self::Requests(username) => ("requests", username.as_str().as_bytes()),
+            Self::Group(id) => ("group", id),
         };
         let fields = [server.as_str().as_bytes(), kind.as_bytes(), name];
         Ok(signing::encode(signing::SEAL, &fields)?)
@@ -64,9 +94,9 @@ pub fn seal(
     destination: Destination<'_>,
     delivery_id: &[u8; 16],
     key: &[u8; KEY_LEN],
-    letter: &Letter,
+    letter: &impl Sealable,
 ) -> Result<Vec<u8>> {
-    let letter = letter.encode().map_err(|_| Error::MessageTooLarge)?;
+    let letter = letter.pad().map_err(|_| Error::MessageTooLarge)?;
     let key = <Kem as hpke::Kem>::PublicKey::from_bytes(key).map_err(|_| Error::InvalidKey)?;
     let (ephemeral, ciphertext) = single_shot_seal::<ChaCha20Poly1305, HkdfSha256, Kem>(
         &OpModeS::Base,
@@ -81,13 +111,13 @@ pub fn seal(
 }
 
 /// Returns `None` if it was not sealed for this key and this place, or was altered.
-pub(crate) fn open(
+pub(crate) fn open<T: Sealable>(
     server: &ServerName,
     destination: Destination<'_>,
     delivery_id: &[u8; 16],
     key: &Secret,
     sealed: &[u8],
-) -> Option<Letter> {
+) -> Option<T> {
     if !is_sealed_size(sealed.len()) {
         return None;
     }
@@ -102,7 +132,7 @@ pub(crate) fn open(
         delivery_id,
     )
     .ok()?;
-    Letter::decode(&Zeroizing::new(letter)).ok()
+    T::unpad(&Zeroizing::new(letter)).ok()
 }
 
 #[cfg(test)]
@@ -135,15 +165,17 @@ mod tests {
             Some(letter())
         );
 
+        let group = Destination::Group(&mailbox);
+        assert!(open::<Letter>(&server, group, &[1; 16], &private, &sealed).is_none());
         let elsewhere = Destination::Requests(&same_name);
-        assert!(open(&server, elsewhere, &[1; 16], &private, &sealed).is_none());
-        assert!(open(&server, here, &[2; 16], &private, &sealed).is_none());
-        assert!(open(&other_server, here, &[1; 16], &private, &sealed).is_none());
-        assert!(open(&server, here, &[1; 16], &generate().0, &sealed).is_none());
+        assert!(open::<Letter>(&server, elsewhere, &[1; 16], &private, &sealed).is_none());
+        assert!(open::<Letter>(&server, here, &[2; 16], &private, &sealed).is_none());
+        assert!(open::<Letter>(&other_server, here, &[1; 16], &private, &sealed).is_none());
+        assert!(open::<Letter>(&server, here, &[1; 16], &generate().0, &sealed).is_none());
         for position in [0, 40, sealed.len() - 1] {
             let mut altered = sealed.clone();
             altered[position] ^= 1;
-            assert!(open(&server, here, &[1; 16], &private, &altered).is_none());
+            assert!(open::<Letter>(&server, here, &[1; 16], &private, &altered).is_none());
         }
     }
 
@@ -207,5 +239,26 @@ mod tests {
             OlmMessage::Normal(_)
         ));
         assert_eq!(sizes(&mut session, None), first);
+    }
+
+    /// Otherwise the size would tell keys and requests from what people write.
+    #[test]
+    fn everything_in_a_group_gets_the_same_size() {
+        use shsh_proto::group_content::Encryption;
+        use vodozemac::megolm::GroupSession;
+
+        let mut group = GroupSession::new(vodozemac::megolm::SessionConfig::version_1());
+        for _ in 0..99 {
+            group.encrypt("a");
+        }
+        let sizes = PADDED_SIZES.map(|size| {
+            let letter = GroupLetter {
+                author: "a".repeat(20).parse().unwrap(),
+                encryption: Encryption::Megolm,
+                ciphertext: group.encrypt(vec![0; size]).to_bytes(),
+            };
+            letter.encode().unwrap().len()
+        });
+        assert_eq!(sizes, shsh_proto::mailbox::LETTER_SIZES);
     }
 }

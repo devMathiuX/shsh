@@ -6,8 +6,10 @@
 
 pub mod content;
 pub mod group;
+pub mod group_content;
 pub mod mailbox;
 pub mod names;
+mod padding;
 pub mod signing;
 pub mod transport;
 

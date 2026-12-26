@@ -222,6 +222,10 @@ mod tests {
     fn whoever_gets_the_key_later_does_not_read_what_came_before() {
         let mut mine = OwnKey::new(0);
         let before = mine.encrypt(b"a").unwrap();
+        assert_eq!(
+            mine.share().len(),
+            shsh_proto::group_content::MEGOLM_KEY_LEN
+        );
         let mut newcomer = TheirKey::accept(&mine.share()).unwrap();
         let after = mine.encrypt(b"b").unwrap();
         assert_eq!(read(&mut newcomer, &before), None);

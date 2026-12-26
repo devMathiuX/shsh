@@ -6,7 +6,12 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-use crate::{IdentityKeys, mailbox::MailboxAddress, names::Username};
+use crate::{
+    IdentityKeys,
+    mailbox::MailboxAddress,
+    names::Username,
+    padding::{pad, unpad},
+};
 
 pub const CONTENT_VERSION: u8 = 1;
 pub const MAX_TEXT_LEN: usize = 4096;
@@ -14,8 +19,6 @@ pub const MAX_IDS: usize = 32;
 
 /// Total sizes that a padded message can have.
 pub const PADDED_SIZES: [usize; 4] = [256, 1024, 4096, 8192];
-
-const LENGTH_PREFIX: usize = 2;
 
 pub type MessageId = [u8; 16];
 
@@ -146,34 +149,11 @@ impl Envelope {
         let content = Zeroizing::new(
             postcard::to_allocvec(&(CONTENT_VERSION, self)).map_err(|_| ContentError::TooLarge)?,
         );
-        let needed = LENGTH_PREFIX + content.len();
-        let size = PADDED_SIZES
-            .into_iter()
-            .find(|size| *size >= needed)
-            .ok_or(ContentError::TooLarge)?;
-        let len = u16::try_from(content.len()).map_err(|_| ContentError::TooLarge)?;
-
-        let mut padded = Zeroizing::new(Vec::with_capacity(size));
-        padded.extend_from_slice(&len.to_be_bytes());
-        padded.extend_from_slice(&content);
-        padded.resize(size, 0);
-        Ok(padded)
+        pad(&content, &PADDED_SIZES).ok_or(ContentError::TooLarge)
     }
 
     pub fn decode(padded: &[u8]) -> Result<Self, ContentError> {
-        if !PADDED_SIZES.contains(&padded.len()) {
-            return Err(ContentError::InvalidPadding);
-        }
-        let (len, rest) = padded
-            .split_first_chunk::<LENGTH_PREFIX>()
-            .ok_or(ContentError::InvalidPadding)?;
-        let (content, padding) = rest
-            .split_at_checked(usize::from(u16::from_be_bytes(*len)))
-            .ok_or(ContentError::InvalidPadding)?;
-        if padding.iter().any(|byte| *byte != 0) {
-            return Err(ContentError::InvalidPadding);
-        }
-
+        let content = unpad(padded, &PADDED_SIZES).ok_or(ContentError::InvalidPadding)?;
         let (version, content) = content.split_first().ok_or(ContentError::Unsupported)?;
         if *version != CONTENT_VERSION {
             return Err(ContentError::Unsupported);
