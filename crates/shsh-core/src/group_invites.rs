@@ -150,9 +150,11 @@ impl Profile {
             .filter(|i| i.state == InvitationState::Received)
             .ok_or(Error::UnknownInvitation)?
             .members;
+        // Others may enter before this account, and they need one too.
+        let wanted = (members.len() + MAX_INVITATIONS).min(MAX_MEMBERS);
         let mut keys = Vec::new();
-        while keys.len() < members.len() {
-            let missing = (members.len() - keys.len()).min(MAX_GROUP_KEYS);
+        while keys.len() < wanted {
+            let missing = (wanted - keys.len()).min(MAX_GROUP_KEYS);
             keys.extend(self.generate_one_time_keys(missing)?);
         }
         let me = (&self.username, &self.keys);

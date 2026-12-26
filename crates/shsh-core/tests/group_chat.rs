@@ -60,6 +60,32 @@ fn someone_who_was_disconnected_gets_everything_later() {
 }
 
 #[test]
+fn people_who_enter_at_once_read_each_other_right_away() {
+    let mut world = World::new(&["ana", "beto", "caro", "dani"]);
+    let (group, now) = (world.group, world.now);
+    for name in ["beto", "caro", "dani"] {
+        let ana = world.people[0].profile();
+        ana.invite_to_group(&group, &user(name), now).unwrap();
+    }
+    world.settle();
+    for person in &mut world.people[1..4] {
+        let profile = person.profile();
+        profile
+            .accept_invitation(&group, &user("ana"), now)
+            .unwrap();
+    }
+    world.settle();
+    for index in 1..4 {
+        world.say(index, "llegué");
+    }
+    world.settle();
+    for index in 0..4 {
+        assert_eq!(world.texts(index).len(), 3, "{index}");
+        assert_eq!(world.waiting(index), 0);
+    }
+}
+
+#[test]
 fn whoever_enters_does_not_read_what_came_before() {
     let mut world = World::new(&["ana", "beto", "caro"]);
     world.enter(1);
