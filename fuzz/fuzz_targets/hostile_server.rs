@@ -370,6 +370,14 @@ fn answer_to(request: &ClientMessage, answer: &Answer, world: &mut World) -> Opt
         ClientMessage::Ack { .. } => ServerMessage::Acked,
         ClientMessage::RequestChallenge => ServerMessage::Challenge { challenge: [7; 32] },
         ClientMessage::DeleteAccount { .. } => ServerMessage::AccountRemoved,
+        ClientMessage::OpenGroup { .. } => ServerMessage::GroupOpened { missed: false },
+        ClientMessage::CreateGroup { .. }
+        | ClientMessage::AddReader { .. }
+        | ClientMessage::UpdateGroup { .. } => ServerMessage::GroupChanged,
+        ClientMessage::LeaveGroup { .. } | ClientMessage::DeleteGroup { .. } => {
+            ServerMessage::GroupRemoved
+        }
+        ClientMessage::WriteGroup { .. } => ServerMessage::Accepted,
     })
 }
 

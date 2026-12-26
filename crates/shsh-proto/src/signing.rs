@@ -15,6 +15,11 @@ pub const DELETE_MAILBOX: &str = "shsh/v2/delete-mailbox";
 pub const SEAL: &str = "shsh/v2/seal";
 pub const VERIFICATION_CODE: &str = "shsh/v1/verification-code";
 pub const DELETED_USERNAME: &str = "shsh/v1/deleted-username";
+pub const CREATE_GROUP: &str = "shsh/v2/create-group";
+pub const OPEN_GROUP: &str = "shsh/v2/open-group";
+pub const LEAVE_GROUP: &str = "shsh/v2/leave-group";
+pub const UPDATE_GROUP: &str = "shsh/v2/update-group";
+pub const DELETE_GROUP: &str = "shsh/v2/delete-group";
 pub const GROUP_CHANGE: &str = "shsh/v1/group-change";
 pub const GROUP_STATE: &str = "shsh/v1/group-state";
 

@@ -5,6 +5,7 @@ use thiserror::Error;
 
 use crate::{
     Signature, SignedIdentity, SignedKey, SignedSealingKey,
+    group::MAX_MEMBERS,
     mailbox::{MailboxId, Secret, is_sealed_size},
     names::Username,
 };
@@ -36,7 +37,7 @@ pub struct ServerFrame {
 /// What a client asks for.
 ///
 /// Each connection is for one thing: an account, reading one mailbox, writing to one
-/// mailbox, or asking about one account without saying who asks. The first message after
+/// mailbox, managing the mailbox of one group, or asking about one account without saying who asks. The first message after
 /// the greeting decides it, and the server ends a connection that is used for another.
 ///
 /// `postcard` identifies variants by position: only append, never reorder.
@@ -102,6 +103,53 @@ pub enum ClientMessage {
     DeleteAccount {
         challenge_signature: Signature,
     },
+    /// Creates the mailbox of a group with its first reader. The manage key signs.
+    CreateGroup {
+        group: MailboxId,
+        manage_key: [u8; 32],
+        reader: [u8; 32],
+        permit_hash: [u8; 32],
+        challenge_signature: Signature,
+    },
+    /// Reads the mailbox of a group. The key of the reader signs, here and to leave.
+    OpenGroup {
+        group: MailboxId,
+        reader: [u8; 32],
+        challenge_signature: Signature,
+    },
+    LeaveGroup {
+        group: MailboxId,
+        reader: [u8; 32],
+        challenge_signature: Signature,
+    },
+    /// Whoever can write can also add a reader.
+    AddReader {
+        group: MailboxId,
+        permit: Secret,
+        reader: [u8; 32],
+    },
+    /// Removes every reader that is not in the list, and replaces the permit and the manage
+    /// key. The previous manage key signs.
+    UpdateGroup {
+        group: MailboxId,
+        readers: Vec<[u8; 32]>,
+        permit_hash: [u8; 32],
+        manage_key: [u8; 32],
+        challenge_signature: Signature,
+    },
+    DeleteGroup {
+        group: MailboxId,
+        challenge_signature: Signature,
+    },
+    WriteGroup {
+        group: MailboxId,
+        permit: Secret,
+        delivery_id: [u8; 16],
+        persistent: bool,
+        /// The only reader it is for, or everyone.
+        only: Option<[u8; 32]>,
+        sealed: Vec<u8>,
+    },
 }
 
 /// `postcard` identifies variants by position: only append, never reorder.
@@ -147,6 +195,13 @@ pub enum ServerMessage {
         code: ErrorCode,
         retry_after_secs: Option<u32>,
     },
+    GroupOpened {
+        /// Whether something was deleted before this reader collected it. It is repeated
+        /// until the reader acknowledges anything, even an empty list.
+        missed: bool,
+    },
+    GroupChanged,
+    GroupRemoved,
 }
 
 /// `postcard` identifies variants by position: only append, never reorder.
@@ -165,6 +220,8 @@ pub enum ErrorCode {
     PersistentQuota,
     SessionReplaced,
     Internal,
+    UnknownReader,
+    GroupFull,
 }
 
 impl ClientFrame {
@@ -177,9 +234,10 @@ impl ClientFrame {
         let within_limits = match &frame.message {
             ClientMessage::PublishKeys { one_time, .. } => one_time.len() <= MAX_PUBLISHED_KEYS,
             ClientMessage::Ack { queue_ids } => queue_ids.len() <= MAX_ACKS,
-            ClientMessage::SendRequest { sealed, .. } | ClientMessage::Write { sealed, .. } => {
-                is_sealed_size(sealed.len())
-            }
+            ClientMessage::SendRequest { sealed, .. }
+            | ClientMessage::Write { sealed, .. }
+            | ClientMessage::WriteGroup { sealed, .. } => is_sealed_size(sealed.len()),
+            ClientMessage::UpdateGroup { readers, .. } => readers.len() <= MAX_MEMBERS,
             _ => true,
         };
         if within_limits {
@@ -277,6 +335,43 @@ mod tests {
             },
         };
         assert_eq!(ServerFrame::decode(&frame.encode().unwrap()), Ok(frame));
+    }
+
+    /// Version 0.1.0 has to understand the server, and the other way around.
+    #[test]
+    fn the_position_of_the_published_messages_does_not_change() {
+        let position = |bytes: Vec<u8>| bytes[0];
+        let client = |message| position(postcard::to_allocvec::<ClientMessage>(&message).unwrap());
+        let signature = Signature([0; 64]);
+        let hello = ClientMessage::ClientHello {
+            min_version: 2,
+            max_version: 2,
+        };
+        assert_eq!(client(hello), 0);
+        let write = ClientMessage::Write {
+            mailbox: [0; 16],
+            permit: Secret([0; 32]),
+            delivery_id: [0; 16],
+            persistent: false,
+            sealed: Vec::new(),
+        };
+        assert_eq!(client(write), 10);
+        let queue_ids = Vec::new();
+        assert_eq!(client(ClientMessage::Ack { queue_ids }), 11);
+        let delete = ClientMessage::DeleteAccount {
+            challenge_signature: signature,
+        };
+        assert_eq!(client(delete), 13);
+
+        let server = |message| position(postcard::to_allocvec::<ServerMessage>(&message).unwrap());
+        assert_eq!(server(ServerMessage::Accepted), 5);
+        assert_eq!(server(ServerMessage::MailboxRemoved), 10);
+        let error = ServerMessage::Error {
+            code: ErrorCode::Internal,
+            retry_after_secs: None,
+        };
+        assert_eq!(server(error), 13);
+        assert_eq!(ErrorCode::Internal as u8, 12);
     }
 
     #[test]
