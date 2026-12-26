@@ -27,7 +27,7 @@ Un grupo es una conversación de hasta 150 personas, con roles y permisos que se
 | `/nombre <nombre>` | `/rename` | Cambia el nombre |
 | `/permisos` | `/permissions` | Muestra y cambia quién puede hacer cada cosa |
 | `/salir-grupo` | `/leave` | Sale del grupo |
-| `/disolver` | `/dissolve` | Cierra el grupo para todos |
+| `/autodestruir <grupo\|cuenta>` | `/self-destruct <group\|account>` | Destruye el grupo para todos, o la cuenta propia. Es irreversible |
 
 Dentro de un grupo, `/borrar`, `/vaciar`, `/autoborrar`, `/temporal` y `/verificar <usuario>` actúan sobre el grupo. El menú muestra solo lo que el rol propio permite.
 
@@ -48,7 +48,7 @@ Cada permiso vale `todos`, `admins` (que incluye al dueño) o `dueño`:
 
 - **Si no se quieren roles:** `/permisos todos` abre los seis a todo el grupo. `/permisos roles` vuelve a los valores iniciales.
 - **Grupo de avisos:** con «Escribir: admins», los demás solo leen.
-- **Fijo, no se configura:** solo el dueño cambia permisos y roles, y disuelve. Los admins sacan solo a miembros. Al dueño nadie lo puede sacar.
+- **Fijo, no se configura:** solo el dueño cambia permisos y roles, y destruye el grupo. Los admins sacan solo a miembros. Al dueño nadie lo puede sacar.
 - **Siempre permitido:** borrar los mensajes propios para todos, vaciar el chat solo en el equipo propio y salir.
 
 ## 3. Cómo viajan los mensajes
@@ -170,13 +170,25 @@ El cliente que perdió vuelve a proponer su cambio si todavía tiene permiso. Co
 
 Desde el paso 2 esa persona no descarga ni escribe nada. Conserva lo que ya recibió. Un mensaje escrito por alguien que todavía no se enteró usa la clave Megolm anterior, pero el servidor ya no se lo entrega.
 
-### Salir, eliminar la cuenta y disolver
+### Salir y eliminar la cuenta
 
 - Salir es un cambio que cada persona firma sobre sí misma, sin necesitar permiso. Si esa rama pierde, un admin vuelve a registrar la salida. El primer admin conectado cambia el permiso de escritura.
 - El dueño tiene que traspasar antes de salir.
 - `/eliminar-cuenta` sale de cada grupo. Si la persona es dueña, el grupo pasa al admin más antiguo o, si no hay, al miembro más antiguo. Se muestra antes de confirmar.
 - Si el dueño pierde su contraseña, el grupo sigue, pero nadie puede cambiar roles ni permisos. Hay que crear otro.
-- Disolver vacía el chat para todos y cierra el grupo.
+
+### Autodestrucción
+
+`/autodestruir` la dispara siempre la persona. No hay plazo que la active sola. Antes muestra qué se pierde y dice «Es irreversible». Después pide la contraseña y escribir `ELIMINAR` o `DELETE`, igual que `/eliminar-cuenta`.
+
+- **`/autodestruir cuenta`** hace lo mismo que `/eliminar-cuenta`, que se conserva.
+- **`/autodestruir grupo`** es solo para el dueño, y no depende de `/permisos`:
+  1. El dueño firma el cambio que cierra el grupo y lo deja en el buzón. Es persistente, así que también llega a quien está desconectado.
+  2. Cambia el permiso de escritura, para que nadie escriba más.
+  3. Cada cliente que lo recibe borra los mensajes, destruye las claves del grupo, lo quita de la lista y sale del buzón. La persona ve quién lo destruyó.
+  4. El servidor elimina el buzón cuando salió el último lector, o a los 90 días de ausencia de los que falten. Borrarlo enseguida perdería el aviso para quienes están desconectados.
+
+La pantalla aclara que no alcanza a capturas, copias ni clientes modificados.
 
 ## 6. Borrado
 
@@ -219,7 +231,7 @@ Rigen las reglas de la sección 10 de `PROTOCOL.md`, con estas diferencias:
 | 1. Base | Roles, permisos, cadena de cambios, actualización de la base | Una base creada con la 0.1.0 abre y conserva todo. Un cambio alterado o sin permiso se rechaza. Todos terminan en el mismo estado, sin importar el orden de llegada |
 | 2. Servidor | Buzón con varios lectores, gestión, límites | Un lector quitado no lee ni escribe más. Un mensaje se borra cuando todos lo confirmaron. La 0.1.0 sigue funcionando |
 | 3. Conversación | Invitar, entrar, Megolm, ponerse al día, sacar, salir | Tres personas conversan aunque dos no sean contactos y una estuviera desconectada. Quien entra no lee lo anterior; quien sale no lee lo siguiente. Una clave que no coincide se detecta |
-| 4. Borrado | Borrar, vaciar, autoborrado, temporal, eliminar cuenta | Cada orden funciona con miembros conectados y desconectados, y se rechaza sin permiso |
+| 4. Borrado | Borrar, vaciar, autoborrado, temporal, eliminar cuenta, autodestrucción | Tras la autodestrucción no queda nada del grupo en ningún equipo conectado, y en los demás desaparece al conectarse. Cada orden funciona con miembros conectados y desconectados, y se rechaza sin permiso |
 | 5. Interfaz y cierre | Pantallas en los dos idiomas, fuzzing, prueba por Tor, documentos | Se usa en 80x24 y 40x20. Un grupo de 150 funciona contra un servidor de prueba, con memoria y demoras medidas |
 
 Fuera de esta versión: enlaces públicos de invitación, historial para quien entra, menciones y más de un dueño.

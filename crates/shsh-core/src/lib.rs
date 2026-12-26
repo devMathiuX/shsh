@@ -7,6 +7,7 @@ pub mod display;
 pub mod engine;
 mod error;
 pub mod group;
+pub mod group_mailbox;
 pub mod identity;
 pub mod mailbox;
 pub mod passphrase;
