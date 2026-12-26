@@ -39,6 +39,9 @@ El primer mensaje después del saludo decide para qué es la conexión. Usarla p
 | Leer un buzón | `CreateMailbox`, `OpenMailbox`, `Ack`, `DeleteMailbox` |
 | Escribir en un buzón | `Write` |
 | Consultar una cuenta, sin decir quién consulta | `GetIdentity`, `ClaimKey`, `SendRequest` |
+| Leer el buzón de un grupo | `OpenGroup`, `Ack`, `LeaveGroup` |
+| Escribir en el buzón de un grupo | `WriteGroup`, `AddReader` |
+| Gestionar el buzón de un grupo | `CreateGroup`, `UpdateGroup`, `DeleteGroup` |
 
 `RequestChallenge` sirve en todas.
 
@@ -76,6 +79,10 @@ Cada campo lleva delante su longitud, en 2 bytes big-endian. Los enteros van en 
 | `shsh/v2/create-mailbox` | servidor, buzón, desafío, clave de lectura, hash del permiso |
 | `shsh/v2/open-mailbox` | servidor, buzón, desafío |
 | `shsh/v2/delete-mailbox` | servidor, buzón, desafío |
+| `shsh/v2/create-group` | servidor, grupo, desafío, clave de gestión, primer lector, hash del permiso |
+| `shsh/v2/open-group`, `shsh/v2/leave-group` | servidor, grupo, desafío, clave del lector |
+| `shsh/v2/update-group` | servidor, grupo, desafío, clave de gestión actual, lectores seguidos, hash del permiso, clave de gestión nueva |
+| `shsh/v2/delete-group` | servidor, grupo, desafío, clave de gestión |
 
 **Servidor** es el nombre de host en minúsculas, con el puerto si no es 443. El cliente firma el nombre al que se conectó y el servidor lo compara con el de su configuración.
 
@@ -129,6 +136,13 @@ Cada pedido del cliente lleva un `request_id` de 32 bits, y la respuesta lo repi
 | `Ack` | lista de hasta 32 `queue_id` | `Acked` |
 | `RequestChallenge` | — | `Challenge` |
 | `DeleteAccount` | firma del desafío | `AccountRemoved` |
+| `CreateGroup` | grupo, clave de gestión, primer lector, SHA-256 del permiso, firma del desafío | `GroupChanged` |
+| `OpenGroup` | grupo, lector, firma del desafío | `GroupOpened`, que dice si se perdió algo |
+| `LeaveGroup` | grupo, lector, firma del desafío | `GroupRemoved` |
+| `AddReader` | grupo, permiso, lector | `GroupChanged` |
+| `UpdateGroup` | grupo, lectores que quedan, SHA-256 del permiso, clave de gestión nueva, firma del desafío | `GroupChanged` |
+| `DeleteGroup` | grupo, firma del desafío | `GroupRemoved` |
+| `WriteGroup` | grupo, permiso, `delivery_id`, persistente, único lector opcional, sobre sellado | `Accepted` |
 
 ### Del servidor al cliente, sin pedido previo
 
@@ -180,6 +194,17 @@ Cada buzón tiene claves propias, sin relación con las de la cuenta. El cliente
 - Si el servidor ya no tiene un buzón que el cliente todavía usa, el cliente lo vuelve a crear con los mismos datos.
 - Un buzón que nadie abre durante un año se elimina con todo lo que tenga. El servidor guarda el día de la última apertura, sin la hora.
 - El cliente elimina su buzón cuando el contacto elimina su cuenta, cuando se confirma una clave nueva y al eliminar la cuenta propia. Lo hace con una conexión nueva.
+
+### Buzones de grupo
+
+El servidor ya los admite; el cliente todavía no los usa. El diseño completo está en [GROUPS_DESIGN.md](GROUPS_DESIGN.md).
+
+- Cada mensaje se guarda una vez. De cada lector se guarda hasta dónde confirmó, y un mensaje se borra cuando lo confirmaron todos aquellos para quienes es.
+- Un lector nuevo recibe solo lo que llega después de sumarse.
+- `UpdateGroup` quita de una vez a los lectores que no están en la lista. No suma a nadie. La conexión de quien se quita termina con `unknown_mailbox`.
+- Si algo se borró antes de que un lector lo recibiera, `GroupOpened` lo dice hasta que confirme algo. Una lista vacía de `Ack` también vale.
+- El servidor devuelve también a quien escribe su propio mensaje, porque no sabe qué lector es.
+- Un lector que no abre el buzón en 90 días se elimina, y también un grupo sin lectores.
 
 ### Sobre sellado
 
@@ -371,7 +396,7 @@ El hash es HMAC-SHA-256 sobre `shsh/v1/deleted-username`, un byte cero y el nomb
 
 ## 11. Datos y límites del servidor
 
-El servidor guarda cuentas con sus claves públicas y firmas, claves de un solo uso, de respaldo y de sellado, solicitudes, buzones, mensajes pendientes y hashes de nombres eliminados. De cada pendiente guarda `queue_id`, `delivery_id`, la cuenta o el buzón de destino, la fecha, el sobre y, en los buzones, la marca persistente. Nada relaciona una cuenta con un buzón.
+El servidor guarda cuentas con sus claves públicas y firmas, claves de un solo uso, de respaldo y de sellado, solicitudes, buzones, mensajes pendientes y hashes de nombres eliminados. De los grupos guarda la clave de gestión, el hash del permiso, los lectores con lo que confirmaron y el último día que abrieron, y los mensajes. De cada pendiente guarda `queue_id`, `delivery_id`, la cuenta o el buzón de destino, la fecha, el sobre y, en los buzones, la marca persistente. Nada relaciona una cuenta con un buzón.
 
 - Un pendiente se borra al confirmarse o a los 7 días. Los persistentes no vencen. Lo borrado puede quedar hasta un minuto en el registro de escritura de SQLite, que se vacía una vez por minuto.
 - Repetir un envío con el mismo destino y `delivery_id` mientras sigue pendiente devuelve `Accepted` sin duplicarlo.
@@ -390,6 +415,10 @@ El servidor guarda cuentas con sus claves públicas y firmas, claves de un solo 
 | Solicitudes recibidas por cuenta | 20 por hora, y 100 pendientes |
 | Mensajes por buzón | 10 por segundo, con ráfagas de 60 |
 | Pendientes por buzón | 2000 comunes y 100 persistentes, contados aparte |
+| Grupos nuevos en todo el servidor | 100 por hora |
+| Lectores por grupo | 150 |
+| Mensajes por grupo | 30 por segundo, con ráfagas de 300 |
+| Pendientes por grupo | 5000 comunes, y después se borra el más viejo; 1000 persistentes |
 
 No hay límites por IP, porque muchas personas comparten una salida de Tor y quien abusa puede cambiarla. Lo que gasta un límite de un buzón se cuenta después de comprobar el permiso, así que un extraño no puede gastarlo. Los contadores viven solo en memoria.
 
@@ -404,12 +433,14 @@ No hay límites por IP, porque muchas personas comparten una salida de Tor y qui
 | `username_unavailable` | El nombre no se puede registrar | Elegir otro |
 | `invalid_key` | Una firma o clave publicada no es válida | Avisar; no reintentar |
 | `unknown_user` | La cuenta no existe o fue eliminada | Avisar |
-| `unknown_mailbox` | El buzón no existe o fue eliminado | Crear otra vez el propio; avisar si es el del contacto |
+| `unknown_mailbox` | El buzón no existe o fue eliminado, o esa clave no es de un lector del grupo | Crear otra vez el propio; avisar si es el del contacto |
 | `rate_limited` | Demasiados pedidos | Esperar el tiempo sugerido |
 | `queue_full` | El buzón o la bandeja de solicitudes está lleno | Conservar y reintentar más tarde |
 | `persistent_quota` | Se agotó el cupo de órdenes de borrado | Conservar y reintentar más tarde |
 | `session_replaced` | Se abrió otra conexión para leer lo mismo | Avisar; no reconectar solo |
 | `internal` | Fallo del servidor | Reintentar con espera |
+| `unknown_reader` | El único lector de ese mensaje no está en el grupo | Descartar el mensaje |
+| `group_full` | El grupo tiene 150 lectores | Avisar |
 
 Los errores no incluyen texto libre, claves, usuarios ni contenido. `malformed`, `unsupported_version`, `auth_failed`, `session_replaced` y `challenge_expired` cierran la conexión. Al superar un límite de conexiones, el servidor responde con el estado HTTP 429 o 503 antes de abrir el WebSocket.
 
