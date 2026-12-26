@@ -1,5 +1,7 @@
 #![allow(dead_code, reason = "each test file uses a different part")]
 
+pub mod group;
+
 use std::path::PathBuf;
 
 use secrecy::SecretString;

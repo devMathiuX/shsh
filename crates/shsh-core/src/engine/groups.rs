@@ -7,7 +7,10 @@ use shsh_proto::{
 };
 
 use super::*;
-use crate::group_access::{GroupWrite, MailboxState};
+use crate::{
+    group_access::{GroupWrite, MailboxState},
+    group_deletion::ClearGroup,
+};
 
 /// How often to look at the letters that wait and at the members who did not connect.
 const CHECK_INTERVAL_MS: u64 = 60_000;
@@ -93,6 +96,57 @@ impl Engine {
         self.advance(now_ms)
     }
 
+    pub fn delete_group_message(
+        &mut self,
+        group: &GroupId,
+        id: &MessageId,
+        now_ms: u64,
+    ) -> Result<Deleted> {
+        let deleted = self.profile.delete_group_message(group, id, now_ms)?;
+        self.events.push_back(Event::GroupMessagesChanged(*group));
+        self.advance(now_ms)?;
+        Ok(deleted)
+    }
+
+    pub fn clear_group(
+        &mut self,
+        group: &GroupId,
+        what: ClearGroup,
+        now_ms: u64,
+    ) -> Result<Deleted> {
+        let deleted = self.profile.clear_group(group, what, now_ms)?;
+        self.events.push_back(Event::GroupMessagesChanged(*group));
+        self.advance(now_ms)?;
+        Ok(deleted)
+    }
+
+    /// See [`Profile::clear_every_group`].
+    pub fn clear_every_group(&mut self, now_ms: u64) -> Result<usize> {
+        let partly = self.profile.clear_every_group(now_ms)?;
+        for group in self.profile.groups()? {
+            let changed = Event::GroupMessagesChanged(*group.chain.group());
+            self.events.push_back(changed);
+        }
+        self.advance(now_ms)?;
+        Ok(partly)
+    }
+
+    /// See [`Profile::forget_group`].
+    pub fn forget_group(&mut self, group: &GroupId, now_ms: u64) -> Result<()> {
+        self.profile.forget_group(group)?;
+        self.leave_links(group);
+        self.events.push_back(Event::GroupsChanged);
+        self.advance(now_ms)
+    }
+
+    /// See [`Profile::dissolve_group`]. If there is no connection, it goes on later.
+    pub fn dissolve_group(&mut self, group: &GroupId, now_ms: u64) -> Result<()> {
+        self.profile.dissolve_group(group, now_ms)?;
+        self.events.push_back(Event::GroupsChanged);
+        self.hurry(&Goal::GroupWriter(*group));
+        self.advance(now_ms)
+    }
+
     // Which connections there are.
 
     pub(super) fn group_goals(&mut self, now_ms: u64) -> Result<Vec<Goal>> {
@@ -155,6 +209,19 @@ impl Engine {
         if self.links.remove(&link).is_some() {
             self.actions.push_back(Action::Close(link));
         }
+    }
+
+    /// Closes everything about a group that is over.
+    fn leave_links(&mut self, group: &GroupId) {
+        let is_of =
+            |goal: &Goal| matches!(goal, Goal::Group(of, _) | Goal::GroupWriter(of) if of == group);
+        let goals: Vec<_> = self.plans.keys().filter(|g| is_of(g)).cloned().collect();
+        for goal in goals {
+            if let Some(link) = self.plans.remove(&goal).and_then(|plan| plan.link) {
+                self.end(link, &goal);
+            }
+        }
+        self.held_groups.remove(group);
     }
 
     // What each connection does.
@@ -222,12 +289,13 @@ impl Engine {
             }
             (Waiting::Group(GroupAccess::Update), ServerMessage::GroupChanged) => {
                 self.profile.mark_group_updated(group, now_ms)?;
+                self.try_new_permit(group);
                 self.end(link, goal);
             }
             (Waiting::Group(GroupAccess::Leave), ServerMessage::GroupRemoved) => {
                 self.profile.mark_group_closed(group)?;
                 self.events.push_back(Event::GroupsChanged);
-                self.end(link, goal);
+                self.leave_links(group);
             }
             (Waiting::GroupReader(reader, _), ServerMessage::GroupChanged) => {
                 self.finish(link);
@@ -261,7 +329,7 @@ impl Engine {
                 let removed = Event::Group(*group, GroupNews::Removed);
                 self.events.push_back(removed);
             }
-            self.end(link, goal);
+            self.leave_links(group);
             return Ok(());
         }
         match (waiting, code) {
@@ -310,21 +378,23 @@ impl Engine {
             .profile
             .receive_group(group, delivery_id, sealed, now_ms)?;
         self.acknowledge(delivery);
-        if self
-            .held_groups
-            .get(group)
-            .is_some_and(|hold| hold.is_stale)
-        {
-            self.held_groups.remove(group);
-        }
+        self.try_new_permit(group);
         self.tell(group, news);
         Ok(())
+    }
+
+    /// Stops waiting because of a permit that was not valid.
+    fn try_new_permit(&mut self, group: &GroupId) {
+        self.held_groups
+            .retain(|held, hold| held != group || !hold.is_stale);
     }
 
     fn tell(&mut self, group: &GroupId, news: Vec<GroupNews>) {
         for news in news {
             self.events.push_back(match news {
-                GroupNews::Message(_) => Event::GroupMessagesChanged(*group),
+                GroupNews::Message(_) | GroupNews::Deleted(_) | GroupNews::Confirmed => {
+                    Event::GroupMessagesChanged(*group)
+                }
                 _ => Event::GroupsChanged,
             });
             self.events.push_back(Event::Group(*group, news));

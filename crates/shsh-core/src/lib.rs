@@ -9,6 +9,7 @@ mod error;
 pub mod group;
 pub mod group_access;
 pub mod group_chat;
+pub mod group_deletion;
 pub mod group_invites;
 pub mod group_mailbox;
 pub mod identity;

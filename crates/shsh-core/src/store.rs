@@ -664,12 +664,7 @@ impl Records<'_> {
             [],
         )?;
         let id = self.connection.last_insert_rowid();
-        let context = id_context("group-key", id)?;
-        let chat_key = self.master.wrap(&context, &SealKey::generate()?)?;
-        self.connection.execute(
-            "UPDATE groups SET chat_key = ?2 WHERE id = ?1",
-            params![id, chat_key],
-        )?;
+        self.save_group_key(id, &SealKey::generate()?)?;
         self.save_group(id, group)?;
         Ok(id)
     }
@@ -731,7 +726,7 @@ impl Records<'_> {
         let key = self.group_key(group)?;
         rows.into_iter()
             .map(|(id, sealed)| {
-                let item = open_json(&key, &item_context::<T>(group, &id)?, &sealed)?;
+                let item = open_json(&key, &item_context(group, T::KIND, &id)?, &sealed)?;
                 Ok((id, item))
             })
             .collect()
@@ -760,7 +755,7 @@ impl Records<'_> {
             .optional()?;
         sealed
             .map(|sealed| {
-                let context = item_context::<T>(group, id)?;
+                let context = item_context(group, T::KIND, id)?;
                 open_json(&self.group_key(group)?, &context, &sealed)
             })
             .transpose()
@@ -768,7 +763,7 @@ impl Records<'_> {
 
     /// Inserts it, or replaces the one with the same identifier without moving it.
     pub fn save_item<T: Item>(&self, group: i64, id: &[u8; 16], item: &T) -> Result<()> {
-        let context = item_context::<T>(group, id)?;
+        let context = item_context(group, T::KIND, id)?;
         let sealed = seal_json(&self.group_key(group)?, &context, item)?;
         self.connection.execute(
             "INSERT INTO group_items (group_id, kind, item_id, sealed) VALUES (?1, ?2, ?3, ?4)
@@ -785,6 +780,53 @@ impl Records<'_> {
             params![group, T::KIND, id],
         )?;
         Ok(deleted == 1)
+    }
+
+    pub fn delete_items<T: Item>(&self, group: i64) -> Result<()> {
+        self.connection.execute(
+            "DELETE FROM group_items WHERE group_id = ?1 AND kind = ?2",
+            params![group, T::KIND],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_group(&self, group: i64) -> Result<()> {
+        self.connection
+            .execute("DELETE FROM group_items WHERE group_id = ?1", [group])?;
+        self.connection
+            .execute("DELETE FROM groups WHERE id = ?1", [group])?;
+        Ok(())
+    }
+
+    /// Replaces the key of a group, and encrypts what is left in it with the new one.
+    pub fn change_group_key(&self, group: i64) -> Result<()> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT kind, item_id, sealed FROM group_items WHERE group_id = ?1")?;
+        let items = statement
+            .query_map([group], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<rusqlite::Result<Vec<(i64, [u8; 16], Vec<u8>)>>>()?;
+        let old = self.group_key(group)?;
+        let new = SealKey::generate()?;
+        for (kind, id, sealed) in items {
+            let context = item_context(group, kind, &id)?;
+            let sealed = new.seal(&context, &old.open(&context, &sealed)?)?;
+            self.connection.execute(
+                "UPDATE group_items SET sealed = ?4
+                 WHERE group_id = ?1 AND kind = ?2 AND item_id = ?3",
+                params![group, kind, id, sealed],
+            )?;
+        }
+        self.save_group_key(group, &new)
+    }
+
+    fn save_group_key(&self, group: i64, key: &SealKey) -> Result<()> {
+        let wrapped = self.master.wrap(&id_context("group-key", group)?, key)?;
+        self.connection.execute(
+            "UPDATE groups SET chat_key = ?2 WHERE id = ?1",
+            params![group, wrapped],
+        )?;
+        Ok(())
     }
 
     fn group_key(&self, group: i64) -> Result<SealKey> {
@@ -886,10 +928,10 @@ fn message_context(contact_id: i64, id: &MessageId) -> Result<Vec<u8>> {
     context("message", &[&contact_id.to_be_bytes(), id])
 }
 
-fn item_context<T: Item>(group: i64, id: &[u8; 16]) -> Result<Vec<u8>> {
+fn item_context(group: i64, kind: i64, id: &[u8; 16]) -> Result<Vec<u8>> {
     context(
         "group-item",
-        &[&group.to_be_bytes(), &T::KIND.to_be_bytes(), id],
+        &[&group.to_be_bytes(), &kind.to_be_bytes(), id],
     )
 }
 

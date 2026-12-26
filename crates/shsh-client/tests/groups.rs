@@ -6,8 +6,8 @@ mod device;
 
 use common::{TestServer, now_ms};
 use device::{Cut, Device, PATIENCE};
-use shsh_core::{group_chat::GroupNews, profile::Delivery};
-use shsh_proto::group::{Action, GroupId, GroupName, GroupState};
+use shsh_core::{group_chat::GroupNews, group_deletion::ClearGroup, profile::Delivery};
+use shsh_proto::group::{Action, GroupId, GroupName, GroupState, Role};
 use tokio::time::Instant;
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
@@ -223,7 +223,12 @@ async fn whoever_enters_does_not_read_what_came_before() {
     world
         .all_have(&[0, 1], &["ana: antes", "beto: después"])
         .await;
-    world.all_have(&[2], &["beto: después"]).await;
+    let group = world.group;
+    world
+        .run_until("only what came later arrives", |people| {
+            texts(&mut people[2], &group) == ["beto: después"]
+        })
+        .await;
 }
 
 #[tokio::test]
@@ -306,6 +311,110 @@ async fn a_key_that_does_not_match_is_detected() {
         .run_only(&[0, 1], "the difference is noticed", |people| {
             people[1].group_news.contains(&different)
         })
+        .await;
+}
+
+#[tokio::test]
+async fn a_destroyed_group_disappears_from_every_device() {
+    let mut world = World::full(&["ana", "beto", "caro"]).await;
+    let group = world.group;
+    world.say(1, "hola");
+    world.all_have(&[0, 1, 2], &["beto: hola"]).await;
+    world.people[2].disconnect();
+
+    let now = world.people[0].now();
+    let engine = world.people[0].engine();
+    engine.dissolve_group(&group, now).unwrap();
+    let is_gone = |person: &mut Device| person.engine().profile().is_out_of_groups().unwrap();
+    world
+        .run_only(&[0, 1], "the two who are connected forget it", |people| {
+            is_gone(&mut people[0]) && is_gone(&mut people[1])
+        })
+        .await;
+    assert_eq!(world.readers(), 1);
+    assert_eq!(texts(&mut world.people[2], &group), ["beto: hola"]);
+
+    world
+        .run_only(&[2], "the other one forgets it too", |people| {
+            is_gone(&mut people[2])
+        })
+        .await;
+    for person in &mut world.people {
+        assert!(person.engine().profile().groups().unwrap().is_empty());
+        assert!(person.engine().profile().group_messages(&group).is_err());
+    }
+    let news = &world.people[2].group_news;
+    let is_end = |news: &&GroupNews| matches!(news, GroupNews::Dissolved { .. });
+    assert_eq!(news.iter().filter(is_end).count(), 1);
+    // Nothing is left in the server.
+    for table in ["groups", "group_readers", "group_letters"] {
+        let query = format!("SELECT count(*) FROM {table}");
+        assert_eq!(world.server.count(&query), 0, "{table}");
+    }
+}
+
+#[tokio::test]
+async fn messages_are_deleted_for_everyone() {
+    let mut world = World::full(&["ana", "beto", "caro"]).await;
+    let group = world.group;
+    world.say(0, "uno");
+    world.say(1, "dos");
+    let all = ["ana: uno", "beto: dos"];
+    world.all_have(&[0, 1, 2], &all).await;
+    world.people[2].disconnect();
+
+    let now = world.people[0].now();
+    let engine = world.people[0].engine();
+    let messages = engine.profile().group_messages(&group).unwrap();
+    let id = messages
+        .iter()
+        .find(|m| m.text.as_str() == "dos")
+        .unwrap()
+        .id;
+    engine.delete_group_message(&group, &id, now).unwrap();
+    world.all_have(&[0, 1], &["ana: uno"]).await;
+    world.all_have(&[2], &["ana: uno"]).await;
+
+    let now = world.people[0].now();
+    let engine = world.people[0].engine();
+    engine
+        .clear_group(&group, ClearGroup::Everyone, now)
+        .unwrap();
+    world.all_have(&[0, 1, 2], &[]).await;
+    world
+        .run_until("everyone confirms it", |people| {
+            let groups = people[0].engine().profile().groups().unwrap();
+            groups[0].orders[0].confirmed_by.len() == 2
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn an_account_that_is_deleted_leaves_its_groups() {
+    let mut world = World::full(&["ana", "beto", "caro"]).await;
+    let group = world.group;
+    world.say(0, "de ana");
+    world.say(1, "de beto");
+    let all = ["ana: de ana", "beto: de beto"];
+    world.all_have(&[0, 1, 2], &all).await;
+
+    let now = world.people[0].now();
+    world.people[0].engine().leave(now).unwrap();
+    world
+        .run_until("the account is deleted", |people| people[0].is_removed)
+        .await;
+    world.all_have(&[1, 2], &["beto: de beto"]).await;
+    world
+        .run_only(&[1, 2], "the group goes on", |people| {
+            [1, 2].iter().all(|index| {
+                let state = state(&mut people[*index], &group).unwrap();
+                state.members.len() == 2 && state.members[0].role == Role::Owner
+            })
+        })
+        .await;
+    world.say(2, "seguimos");
+    world
+        .all_have(&[1, 2], &["beto: de beto", "caro: seguimos"])
         .await;
 }
 

@@ -3,7 +3,7 @@
 
 use std::{collections::HashMap, path::PathBuf, time::Duration};
 
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{FutureExt, SinkExt, StreamExt};
 use shsh_core::{
     contacts::Status,
     engine::{Action, Engine, Event, LinkId, Notice, Schedule},
@@ -15,7 +15,7 @@ use shsh_proto::{
     transport::{ClientFrame, ClientMessage},
 };
 use tempfile::TempDir;
-use tokio::{net::TcpStream, time::timeout};
+use tokio::{net::TcpStream, time::sleep};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
 
 use super::common::{PASSWORD, TestServer, now_ms};
@@ -42,6 +42,8 @@ pub struct Device {
     pub damage_next: bool,
     pub notices: Vec<Notice>,
     pub group_news: Vec<GroupNews>,
+    /// Whether the server confirmed that it deleted the account.
+    pub is_removed: bool,
     pub ahead_ms: u64,
     last_tick_ms: u64,
     pub folder: TempDir,
@@ -63,6 +65,7 @@ impl Device {
             damage_next: false,
             notices: Vec::new(),
             group_news: Vec::new(),
+            is_removed: false,
             ahead_ms: 0,
             last_tick_ms: 0,
             folder,
@@ -148,13 +151,15 @@ impl Device {
             }
         }
         let links: Vec<_> = self.sockets.keys().copied().collect();
+        let mut is_idle = true;
         for link in links {
             let Some(socket) = self.sockets.get_mut(&link) else {
                 continue;
             };
-            let Ok(message) = timeout(Duration::from_millis(2), socket.next()).await else {
+            let Some(message) = socket.next().now_or_never() else {
                 continue;
             };
+            is_idle = false;
             let frame = match message {
                 Some(Ok(Message::Binary(frame))) => frame,
                 Some(Ok(Message::Ping(_))) => continue,
@@ -169,9 +174,13 @@ impl Device {
             }
             self.engine().receive(link, &frame, now).unwrap();
         }
+        if is_idle {
+            sleep(Duration::from_millis(1)).await;
+        }
         while let Some(event) = self.engine().next_event() {
             match event {
                 Event::Notice(notice) => self.notices.push(notice),
+                Event::AccountRemoved => self.is_removed = true,
                 Event::Group(_, news) => self.group_news.push(news),
                 _ => {}
             }

@@ -114,15 +114,23 @@ impl Profile {
                         let peer: Option<Peer> = records.item(id, peer)?;
                         knows_readers &= peer.is_some_and(|peer| peer.reader.is_some());
                     }
+                    let dissolved = group.chain.state().dissolved;
                     let update = group.rotation.as_ref().is_some_and(|rotation| {
                         let waited = now_ms.saturating_sub(rotation.since_ms) >= FAREWELL_MS;
                         // Whoever is not in the list loses the access.
-                        knows_readers && (waited || !has_letters)
+                        // Once it was asked for, the letters may need the new permit.
+                        knows_readers && (waited || rotation.sent || !has_letters)
                     });
                     // The key to read the farewell may have to wait for the first letter of
                     // someone, if this account has just entered.
                     let waited = now_ms.saturating_sub(group.left_at_ms) >= FAREWELL_MS;
-                    let leave = !has_letters && (waited || group.owed_keys.is_empty());
+                    let is_told = if dissolved {
+                        // Nobody else will change what gives access.
+                        waited || group.rotation.is_none()
+                    } else {
+                        waited || group.owed_keys.is_empty()
+                    };
+                    let leave = !has_letters && is_told;
                     Ok(GroupNeeds {
                         group: *group.chain.group(),
                         mailbox: group.mailbox.id,
@@ -133,6 +141,15 @@ impl Profile {
                     })
                 })
                 .collect()
+        })
+    }
+
+    /// Whether the server has nothing left of this account in any group.
+    pub fn is_out_of_groups(&mut self) -> Result<bool> {
+        self.store.transaction(|records| {
+            let groups = records.groups()?;
+            let mut states = groups.iter().map(|(_, group)| group.mailbox.state);
+            Ok(states.all(|state| state == MailboxState::Closed))
         })
     }
 
@@ -228,6 +245,9 @@ impl Profile {
         self.in_group(group, 0, |work| {
             let was_in = work.group.mailbox.state == MailboxState::Open;
             work.close()?;
+            if work.group.chain.state().dissolved {
+                work.records.delete_group(work.id)?;
+            }
             Ok(was_in)
         })
     }
@@ -281,8 +301,7 @@ impl Profile {
     pub fn leave_group(&mut self, group: &GroupId, now_ms: u64) -> Result<()> {
         self.in_group(group, now_ms, |work| {
             work.change(Action::Remove(work.me.0.clone()))?;
-            work.group.mailbox.state = MailboxState::Leaving;
-            work.group.left_at_ms = now_ms;
+            work.group.start_leaving(now_ms);
             Ok(())
         })
     }
@@ -361,6 +380,10 @@ impl Work<'_, '_> {
         mailbox.sealing_keys.truncate(MAX_SEALING_KEYS);
         if let Some(manage_key) = rotation.manage_key {
             mailbox.manage_key = Some(manage_key);
+        }
+        if self.group.chain.state().dissolved {
+            // Nobody has to write any more.
+            return Ok(());
         }
         let names: Vec<_> = self.group.peers.iter().map(|(n, _)| n.clone()).collect();
         self.group.owed_access = Vec::new();

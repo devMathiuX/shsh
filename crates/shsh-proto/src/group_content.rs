@@ -5,8 +5,8 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::{
     SignedKey,
-    content::{ContentError, MAX_TEXT_LEN, MessageId, PADDED_SIZES, Text},
-    group::{GroupId, Hash, SignedChange},
+    content::{ContentError, MAX_IDS, MAX_TEXT_LEN, MessageId, PADDED_SIZES, Text},
+    group::{GroupId, Hash, MAX_MEMBERS, SignedChange},
     mailbox::{InvalidLetter, LETTER_SIZES, Secret},
     names::Username,
     padding::{pad, unpad},
@@ -64,6 +64,16 @@ pub enum GroupBody {
         /// Only for the owner and the admins.
         manage_key: Option<Secret>,
     },
+    // These two are orders for everyone.
+    /// Asks to delete a message, of the sender or of someone else.
+    Delete { message_id: MessageId },
+    /// Asks to delete what each of these wrote, up to a sequence number.
+    Clear { up_to: Vec<(Username, u64)> },
+    // And these are for one person only.
+    /// Messages of the recipient that arrived.
+    Receipt { message_ids: Vec<MessageId> },
+    /// Orders of the recipient that were carried out.
+    DeletionApplied { order_ids: Vec<MessageId> },
 }
 
 impl GroupBody {
@@ -71,7 +81,19 @@ impl GroupBody {
     pub fn is_direct(&self) -> bool {
         !matches!(
             self,
-            Self::Text { .. } | Self::Changes(_) | Self::Newcomer { .. }
+            Self::Text { .. }
+                | Self::Changes(_)
+                | Self::Newcomer { .. }
+                | Self::Delete { .. }
+                | Self::Clear { .. }
+        )
+    }
+
+    /// Whether the server keeps it until everyone collects it, however long it takes.
+    pub fn is_persistent(&self) -> bool {
+        !matches!(
+            self,
+            Self::Text { .. } | Self::Receipt { .. } | Self::DeletionApplied { .. }
         )
     }
 }
@@ -123,6 +145,9 @@ impl GroupEnvelope {
             GroupBody::Text { text, .. } => text.as_str().len() <= MAX_TEXT_LEN,
             GroupBody::Changes(changes) => changes.len() <= MAX_CHANGES_PER_MESSAGE,
             GroupBody::Newcomer { keys, .. } => keys.len() <= MAX_NEWCOMER_KEYS,
+            GroupBody::Clear { up_to } => up_to.len() <= MAX_MEMBERS,
+            GroupBody::Receipt { message_ids: ids }
+            | GroupBody::DeletionApplied { order_ids: ids } => ids.len() <= MAX_IDS,
             GroupBody::Key(key) => key.0.len() == MEGOLM_KEY_LEN,
             _ => true,
         };
@@ -226,7 +251,13 @@ mod tests {
         }
     }
 
-    fn bodies() -> [GroupBody; 7] {
+    fn clear(authors: usize) -> GroupBody {
+        GroupBody::Clear {
+            up_to: vec![("a".repeat(20).parse().unwrap(), u64::MAX); authors],
+        }
+    }
+
+    fn bodies() -> [GroupBody; 11] {
         [
             text("hola"),
             GroupBody::Changes(vec![change(Action::Dissolve)]),
@@ -238,6 +269,16 @@ mod tests {
                 permit: Secret([211; 32]),
                 sealing_key: Secret([211; 32]),
                 manage_key: Some(Secret([211; 32])),
+            },
+            GroupBody::Delete {
+                message_id: [1; 16],
+            },
+            clear(MAX_MEMBERS),
+            GroupBody::Receipt {
+                message_ids: vec![[1; 16]; MAX_IDS],
+            },
+            GroupBody::DeletionApplied {
+                order_ids: vec![[1; 16]; MAX_IDS],
             },
         ]
     }

@@ -26,6 +26,7 @@ use crate::{
     Error, Result,
     group::{Chain, Outcome, Snapshot},
     group_access::{MailboxState, Rotation},
+    group_deletion::{Effect, GroupOrder},
     identity::VerifiedIdentity,
     megolm::{Decrypted, OwnKey, TheirKey},
     profile::{Delivery, Profile, expiry},
@@ -81,9 +82,15 @@ pub(crate) struct GroupRecord {
     /// People who were let in, until the server knows the key they read with.
     pub new_readers: Vec<(Username, [u8; 32])>,
     pub rotation: Option<Rotation>,
-    last_sent_seq: u64,
+    pub last_sent_seq: u64,
     last_number: u64,
-    unread: u32,
+    pub unread: u32,
+    /// Messages that arrived, and orders that were carried out, whose author does not know
+    /// it yet.
+    pub receipts_due: Vec<(Username, MessageId)>,
+    pub confirmations_due: Vec<(Username, MessageId)>,
+    /// What this account asked the others to delete, oldest first.
+    pub orders: Vec<GroupOrder>,
 }
 
 impl GroupRecord {
@@ -102,6 +109,9 @@ impl GroupRecord {
             last_sent_seq: 0,
             last_number: 0,
             unread: 0,
+            receipts_due: Vec::new(),
+            confirmations_due: Vec::new(),
+            orders: Vec::new(),
         }
     }
 }
@@ -109,7 +119,7 @@ impl GroupRecord {
 /// Another member, as this account knows them.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Peer {
-    keys: IdentityKeys,
+    pub keys: IdentityKeys,
     identity: Checked,
     since_ms: u64,
     /// The key that they read the mailbox with, once someone said it.
@@ -122,6 +132,10 @@ pub(crate) struct Peer {
     last_asked_ms: Option<u64>,
     /// The last change that was known when they were asked for the next ones.
     asked_after: Option<Hash>,
+    /// The last message of theirs that was read.
+    pub last_received_seq: u64,
+    /// What they wrote up to this one was deleted.
+    pub cleared_up_to: u64,
 }
 
 /// Whether the server gives the same identity as the one who added this person.
@@ -140,15 +154,18 @@ impl Item for Peer {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-struct MessageRecord {
-    number: u64,
-    author: Username,
+pub(crate) struct MessageRecord {
+    pub number: u64,
+    pub author: Username,
     /// `None` if someone else wrote it.
-    delivery: Option<Delivery>,
-    seq: u64,
-    sent_at_ms: u64,
-    expires_at_ms: Option<u64>,
-    text: Text,
+    pub delivery: Option<Delivery>,
+    /// Who has it, in a group where the members say so, and how many should.
+    pub received_by: Vec<Username>,
+    pub recipients: usize,
+    pub seq: u64,
+    pub sent_at_ms: u64,
+    pub expires_at_ms: Option<u64>,
+    pub text: Text,
 }
 
 impl Item for MessageRecord {
@@ -157,7 +174,7 @@ impl Item for MessageRecord {
 
 /// A letter that cannot be read or judged yet. Its identifier is the one of its delivery.
 #[derive(Serialize, Deserialize)]
-struct Held {
+pub(crate) struct Held {
     letter: HeldLetter,
     since_ms: u64,
 }
@@ -170,7 +187,7 @@ enum HeldLetter {
 }
 
 impl Held {
-    fn author(&self) -> Option<&Username> {
+    pub fn author(&self) -> Option<&Username> {
         match &self.letter {
             HeldLetter::Open(letter) => Some(&letter.author),
             HeldLetter::Sealed(_) => None,
@@ -192,8 +209,8 @@ pub(crate) struct Outbox {
     pub is_access: bool,
     persistent: bool,
     only: Option<[u8; 32]>,
-    /// The message it carries, if it is one that is shown.
-    message: Option<MessageId>,
+    /// The message it carries, if it is one that is shown, and when it expires.
+    pub message: Option<(MessageId, Option<u64>)>,
 }
 
 impl Item for Outbox {
@@ -219,8 +236,13 @@ pub struct GroupMessage {
     pub author: Username,
     /// How far it went. `None` if someone else wrote it.
     pub delivery: Option<Delivery>,
+    /// Who has it. It is known only in small groups, where `recipients` is not 0.
+    pub received_by: Vec<Username>,
+    pub recipients: usize,
     pub sent_at_ms: u64,
     pub expires_at_ms: Option<u64>,
+    /// Whether it exists only in memory.
+    pub temporary: bool,
     pub text: Text,
 }
 
@@ -232,6 +254,10 @@ pub struct Group {
     pub waiting_for: Vec<Username>,
     /// Whether there are others whose author is not known.
     pub has_sealed: bool,
+    /// Whether this account is not in it any more. Only what it read is left.
+    pub is_over: bool,
+    /// What this account asked the others to delete, oldest first.
+    pub orders: Vec<GroupOrder>,
 }
 
 /// Something that happened in a group because of what arrived.
@@ -243,6 +269,15 @@ pub enum GroupNews {
     Contradiction,
     /// This account is no longer a member.
     Removed,
+    /// The owner destroyed the group.
+    Dissolved {
+        by: Username,
+        name: GroupName,
+    },
+    /// Someone asked to delete messages.
+    Deleted(Username),
+    /// Someone confirmed that they have messages of this account or deleted them.
+    Confirmed,
     /// Who added this person and the server do not agree on who they are.
     DifferentIdentity(Username),
 }
@@ -281,19 +316,28 @@ impl Profile {
         Ok(group)
     }
 
+    /// The ones that were destroyed are not here, even if the server has not been told.
     pub fn groups(&mut self) -> Result<Vec<Group>> {
+        let memory = &self.group_memory;
         self.store.transaction(|records| {
             let groups = records.groups()?.into_iter();
             groups
+                .filter(|(_, record)| !record.chain.state().dissolved)
                 .map(|(id, record)| {
                     let held = records.items::<Held>(id)?;
                     let waiting_for: Vec<_> = held
                         .iter()
                         .filter_map(|(_, held)| held.author().cloned())
                         .collect();
+                    let in_memory = memory.get(record.chain.group()).map_or(0, |m| m.unread);
                     Ok(Group {
+                        is_over: matches!(
+                            record.mailbox.state,
+                            MailboxState::Leaving | MailboxState::Closed
+                        ),
+                        orders: record.orders,
                         chain: record.chain,
-                        unread: record.unread,
+                        unread: record.unread.saturating_add(in_memory),
                         has_sealed: held.len() > waiting_for.len(),
                         waiting_for,
                     })
@@ -303,21 +347,32 @@ impl Profile {
     }
 
     pub fn group_messages(&mut self, group: &GroupId) -> Result<Vec<GroupMessage>> {
-        self.store.transaction(|records| {
+        let saved = self.store.transaction(|records| {
             let (id, _) = records.group(group)?;
-            let messages = records.items::<MessageRecord>(id)?.into_iter();
-            Ok(messages
-                .map(|(id, record)| GroupMessage {
-                    id,
-                    number: record.number,
-                    author: record.author,
-                    delivery: record.delivery,
-                    sent_at_ms: record.sent_at_ms,
-                    expires_at_ms: record.expires_at_ms,
-                    text: record.text,
-                })
-                .collect())
-        })
+            records.items::<MessageRecord>(id)
+        })?;
+        let memory = self.group_memory.get(group);
+        let memory = memory.map_or(&[][..], |memory| &memory.messages);
+        let saved = saved.into_iter().map(|(id, record)| (id, record, false));
+        let temporary = memory.iter().cloned();
+        let temporary = temporary.map(|(id, record)| (id, record, true));
+        let mut messages: Vec<_> = saved
+            .chain(temporary)
+            .map(|(id, record, temporary)| GroupMessage {
+                id,
+                number: record.number,
+                author: record.author,
+                delivery: record.delivery,
+                received_by: record.received_by,
+                recipients: record.recipients,
+                sent_at_ms: record.sent_at_ms,
+                expires_at_ms: record.expires_at_ms,
+                temporary,
+                text: record.text,
+            })
+            .collect();
+        messages.sort_by_key(|message| message.number);
+        Ok(messages)
     }
 
     pub fn mark_group_read(&mut self, group: &GroupId) -> Result<()> {
@@ -325,7 +380,11 @@ impl Profile {
             let (id, mut record) = records.group(group)?;
             record.unread = 0;
             records.save_group(id, &record)
-        })
+        })?;
+        if let Some(memory) = self.group_memory.get_mut(group) {
+            memory.unread = 0;
+        }
+        Ok(())
     }
 
     pub fn send_group_text(&mut self, group: &GroupId, text: Text, now_ms: u64) -> Result<()> {
@@ -406,19 +465,17 @@ impl Profile {
         delivery_id: &[u8; 16],
         now_ms: u64,
     ) -> Result<()> {
-        self.store.transaction(|records| {
-            let (id, _) = records.group(group)?;
-            let Some(sent) = records.item::<Outbox>(id, delivery_id)? else {
+        self.in_group(group, now_ms, |work| {
+            let Some(sent) = work.records.item::<Outbox>(work.id, delivery_id)? else {
                 return Ok(());
             };
-            records.delete_item::<Outbox>(id, delivery_id)?;
-            if let Some(message_id) = sent.message
-                && let Some(mut message) = records.item::<MessageRecord>(id, &message_id)?
-            {
+            work.records.delete_item::<Outbox>(work.id, delivery_id)?;
+            let Some((message_id, _)) = sent.message else {
+                return Ok(());
+            };
+            work.update_message(message_id, move |message| {
                 message.delivery = Some(Delivery::Sent { at_ms: now_ms });
-                records.save_item(id, &message_id, &message)?;
-            }
-            Ok(())
+            })
         })
     }
 
@@ -494,8 +551,17 @@ impl Profile {
     ) -> Result<T> {
         let server = self.server().clone();
         let me = (&self.username, &self.keys);
-        self.store
-            .transaction(|records| in_group(records, &server, me, group, now_ms, work))
+        let mut effects = Vec::new();
+        let result = self.store.transaction(|records| {
+            in_group(records, &server, me, group, now_ms, |state| {
+                let result = work(state)?;
+                effects = std::mem::take(&mut state.effects);
+                Ok(result)
+            })
+        })?;
+        // Only once it is in the database.
+        self.apply_effects(group, effects);
+        Ok(result)
     }
 }
 
@@ -517,6 +583,7 @@ pub(crate) fn in_group<T>(
         group,
         now_ms,
         news: Vec::new(),
+        effects: Vec::new(),
     };
     let result = work(&mut state)?;
     records.save_group(id, &state.group)?;
@@ -581,6 +648,8 @@ pub(crate) struct Work<'a, 'r> {
     pub group: GroupRecord,
     pub now_ms: u64,
     pub news: Vec<GroupNews>,
+    /// What to do with the messages that are only in memory.
+    pub effects: Vec<Effect>,
 }
 
 /// What to do with a letter after trying to read it.
@@ -601,7 +670,7 @@ impl Work<'_, '_> {
         Ok(Some((*id, peer.ok_or(Error::CorruptDatabase)?)))
     }
 
-    fn change_peer(&self, username: &Username, change: impl FnOnce(&mut Peer)) -> Result<()> {
+    pub fn change_peer(&self, username: &Username, change: impl FnOnce(&mut Peer)) -> Result<()> {
         if let Some((id, mut peer)) = self.peer(username)? {
             change(&mut peer);
             self.records.save_item(self.id, &id, &peer)?;
@@ -657,14 +726,18 @@ impl Work<'_, '_> {
                 session_clock: 0,
                 last_asked_ms: None,
                 asked_after: None,
+                last_received_seq: 0,
+                cleared_up_to: 0,
             };
             self.records.save_item(self.id, &id, &peer)?;
             kept.push((member.username.clone(), id));
         }
         self.group.peers = kept;
-        self.group
-            .new_readers
-            .retain(|(name, _)| self.group.chain.member(name).is_some());
+        let chain = &self.group.chain;
+        let is_in = |name: &Username| chain.member(name).is_some();
+        self.group.new_readers.retain(|(name, _)| is_in(name));
+        self.group.receipts_due.retain(|(name, _)| is_in(name));
+        self.group.confirmations_due.retain(|(name, _)| is_in(name));
         Ok(())
     }
 
@@ -674,13 +747,10 @@ impl Work<'_, '_> {
         for (_, id) in std::mem::take(&mut self.group.peers) {
             self.records.delete_item::<Peer>(self.id, &id)?;
         }
-        for (id, _) in self.records.items::<Held>(self.id)? {
-            self.records.delete_item::<Held>(self.id, &id)?;
-        }
-        for (id, _) in self.records.items::<Outbox>(self.id)? {
-            self.records.delete_item::<Outbox>(self.id, &id)?;
-        }
-        Ok(())
+        self.group.receipts_due.clear();
+        self.group.confirmations_due.clear();
+        self.records.delete_items::<Held>(self.id)?;
+        self.records.delete_items::<Outbox>(self.id)
     }
 
     /// The next message gets another key, which only the members of that moment receive.
@@ -720,20 +790,30 @@ impl Work<'_, '_> {
             temporary,
         };
         let (id, seq) = self.write(body)?;
-        // Until temporary messages are kept in memory, they are not kept at all.
-        if temporary {
-            return Ok(());
-        }
-        self.group.last_number += 1;
+        let others = self.group.peers.len();
         let message = MessageRecord {
-            number: self.group.last_number,
+            number: 0,
             author: self.me.0.clone(),
             delivery: Some(Delivery::Pending),
+            received_by: Vec::new(),
+            recipients: if self.is_small() { others } else { 0 },
             seq,
             sent_at_ms: self.now_ms,
             expires_at_ms: expires_after_secs.map(|secs| expiry(self.now_ms, secs)),
             text,
         };
+        self.keep(id, message, temporary)
+    }
+
+    /// Stores a message, or leaves it in memory.
+    fn keep(&mut self, id: MessageId, mut message: MessageRecord, temporary: bool) -> Result<()> {
+        self.group.last_number += 1;
+        message.number = self.group.last_number;
+        if temporary {
+            self.effects.push(Effect::Keep(id, message));
+            return Ok(());
+        }
+        self.effects.push(Effect::Expires(message.expires_at_ms));
         self.records.save_item(self.id, &id, &message)
     }
 
@@ -871,15 +951,20 @@ impl Work<'_, '_> {
     }
 
     /// Writes to everyone, after giving the key to whoever does not have it.
-    fn write(&mut self, body: GroupBody) -> Result<(MessageId, u64)> {
+    pub fn write(&mut self, body: GroupBody) -> Result<(MessageId, u64)> {
         self.renew_key();
         for (username, _) in self.group.owed_keys.clone() {
             self.pay(&username)?;
         }
 
         // The server keeps the changes until everyone has them.
-        let persistent = !matches!(body, GroupBody::Text { .. });
-        let is_text = matches!(body, GroupBody::Text { .. });
+        let persistent = body.is_persistent();
+        let expires_at_ms = match &body {
+            GroupBody::Text {
+                expires_after_secs, ..
+            } => Some(expires_after_secs.map(|secs| expiry(self.now_ms, secs))),
+            _ => None,
+        };
         let envelope = self.envelope(None, body)?;
         let padded = envelope.encode().map_err(|_| Error::MessageTooLarge)?;
         let key = self.group.own_key.as_mut().ok_or(Error::NoSession)?;
@@ -890,7 +975,7 @@ impl Work<'_, '_> {
             is_access: false,
             persistent,
             only: None,
-            message: is_text.then_some(envelope.message_id),
+            message: expires_at_ms.map(|at| (envelope.message_id, at)),
         };
         self.records.save_item(self.id, &random()?, &outbox)?;
         Ok((envelope.message_id, envelope.seq))
@@ -905,6 +990,7 @@ impl Work<'_, '_> {
             return Ok(false);
         }
         let is_access = matches!(body, GroupBody::Access { .. });
+        let persistent = body.is_persistent();
         let envelope = self.envelope(Some(peer.keys.ed25519), body)?;
         let padded = envelope.encode().map_err(|_| Error::MessageTooLarge)?;
         let latest = peer.sessions.iter_mut().max_by_key(|s| s.priority());
@@ -928,7 +1014,7 @@ impl Work<'_, '_> {
             // They do not have the new one yet if this letter tells it.
             sealing_key: self.sealing_key(usize::from(is_access))?,
             is_access,
-            persistent: true,
+            persistent,
             // If the reader is not known, everyone gets it but only one can open it.
             only: peer.reader,
             message: None,
@@ -1077,7 +1163,9 @@ impl Work<'_, '_> {
             Some(GroupEnvelope {
                 body: GroupBody::Text { .. }
                     | GroupBody::Newcomer { .. }
-                    | GroupBody::Access { .. },
+                    | GroupBody::Access { .. }
+                    | GroupBody::Delete { .. }
+                    | GroupBody::Clear { .. },
                 ..
             })
         );
@@ -1193,21 +1281,32 @@ impl Work<'_, '_> {
                 let id = envelope.message_id;
                 // Another member may repeat the identifier of a message.
                 let is_known = self.records.item::<MessageRecord>(self.id, &id)?.is_some();
-                if state.dissolved || !is_allowed || is_over || is_known || temporary {
+                if state.dissolved || !is_allowed || is_known {
                     return Ok(());
                 }
-                self.group.last_number += 1;
-                self.group.unread = self.group.unread.saturating_add(1);
+                let is_deleted = self.was_deleted(&sender, &id, envelope.seq)?;
+                self.change_peer(&sender, |peer| {
+                    peer.last_received_seq = peer.last_received_seq.max(envelope.seq);
+                })?;
+                self.owe_receipt(&sender, id)?;
+                if is_over || is_deleted {
+                    return Ok(());
+                }
+                if !temporary {
+                    self.group.unread = self.group.unread.saturating_add(1);
+                }
                 let message = MessageRecord {
-                    number: self.group.last_number,
+                    number: 0,
                     author: sender.clone(),
                     delivery: None,
+                    received_by: Vec::new(),
+                    recipients: 0,
                     seq: envelope.seq,
                     sent_at_ms: envelope.sent_at_ms,
                     expires_at_ms,
                     text: text.clone(),
                 };
-                self.records.save_item(self.id, &id, &message)?;
+                self.keep(id, message, temporary)?;
                 self.news.push(GroupNews::Message(sender));
             }
             GroupBody::Changes(changes) => self.follow(&sender, &changes)?,
@@ -1251,6 +1350,14 @@ impl Work<'_, '_> {
                 let known = envelope.known == *self.group.chain.hash();
                 self.take_access(&sender, permit, sealing_key, manage_key, known)?;
             }
+            GroupBody::Delete { message_id } => {
+                self.obey_delete(&sender, message_id, envelope.message_id)?;
+            }
+            GroupBody::Clear { up_to } => {
+                self.obey_clear(&sender, &up_to, envelope.message_id)?;
+            }
+            GroupBody::Receipt { message_ids } => self.note_received(&sender, &message_ids)?,
+            GroupBody::DeletionApplied { order_ids } => self.note_applied(&sender, &order_ids),
         }
         Ok(())
     }
@@ -1259,6 +1366,9 @@ impl Work<'_, '_> {
         let Some(first) = changes.first() else {
             return Ok(());
         };
+        if self.group.chain.state().dissolved {
+            return Ok(());
+        }
         let previous = first.change.previous;
         let outcome = match self.group.chain.receive(self.server, changes) {
             Ok(outcome) => outcome,
@@ -1282,6 +1392,9 @@ impl Work<'_, '_> {
             Outcome::Lost => self.tell_changes(sender, &previous)?,
             Outcome::Missing => self.ask_for_changes(sender)?,
             Outcome::Contradiction => self.news.push(GroupNews::Contradiction),
+        }
+        if self.group.chain.state().dissolved {
+            return self.end(sender);
         }
         self.settle()?;
         if self.group.chain.member(self.me.0).is_none() {

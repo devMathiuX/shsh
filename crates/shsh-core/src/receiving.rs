@@ -282,8 +282,17 @@ fn apply(
         | Body::GroupAccept { .. }
         | Body::GroupWelcome { .. } => {
             let from = (contact_id, &mut *contact);
-            if !obey_invitation(records, me, from, &envelope.body, now_ms)? {
-                return Ok(Received::Discarded);
+            match obey_invitation(records, me, from, &envelope.body, now_ms) {
+                Ok(true) => {}
+                // What the contact sent is not valid, or not valid any more.
+                Ok(false)
+                | Err(
+                    Error::NotAllowedInGroup
+                    | Error::InvalidGroupChange
+                    | Error::InvalidKey
+                    | Error::GroupFull,
+                ) => return Ok(Received::Discarded),
+                Err(error) => return Err(error),
             }
         }
         body => {

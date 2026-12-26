@@ -394,6 +394,9 @@ impl Engine {
         for contact in self.profile.delete_expired(now_ms)? {
             self.events.push_back(Event::MessagesChanged(contact));
         }
+        for group in self.profile.delete_expired_in_groups(now_ms)? {
+            self.events.push_back(Event::GroupMessagesChanged(group));
+        }
         Ok(())
     }
 
@@ -579,6 +582,7 @@ impl Engine {
         if registered {
             if !self.profile.is_leaving()? {
                 self.profile.write_receipts(now_ms)?;
+                self.profile.write_group_receipts(now_ms)?;
             }
             for (_, mailbox) in self.profile.mailboxes()? {
                 goals.insert(Goal::Mailbox(mailbox.id));
@@ -825,7 +829,11 @@ impl Engine {
 
     /// Whether the contacts were told that this account is leaving.
     fn is_told(&mut self) -> Result<bool> {
-        Ok(self.skipped >= 1 || self.profile.pending()?.iter().all(|m| !m.persistent))
+        if self.skipped >= 1 {
+            return Ok(true);
+        }
+        let is_out = self.profile.is_out_of_groups()?;
+        Ok(is_out && self.profile.pending()?.iter().all(|m| !m.persistent))
     }
 
     /// Asks for the mailboxes to be deleted once the contacts were told.

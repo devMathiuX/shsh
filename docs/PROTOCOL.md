@@ -482,8 +482,12 @@ El contenido repite el grupo, el remitente y su clave Ed25519, y agrega `message
 | `NeedKey` | Olm | Pedir esa clave |
 | `NeedChanges` | Olm | Pedir los cambios que faltan |
 | `Access` | Olm | El permiso y la clave de sobre nuevos y, para un admin, la de gestión |
+| `Delete` | Megolm | Pedir que se borre un mensaje |
+| `Clear` | Megolm | Pedir que se borre lo que escribió cada uno, hasta el `seq` indicado |
+| `Receipt` | Olm | Hasta 32 mensajes recibidos |
+| `DeletionApplied` | Olm | Hasta 32 órdenes cumplidas |
 
-Un cuerpo que lleva claves y no dice para quién es se rechaza. Todos son persistentes, menos `Text`.
+Un cuerpo que lleva claves y no dice para quién es se rechaza. Todos son persistentes, menos `Text`, `Receipt` y `DeletionApplied`.
 
 ### Claves
 
@@ -505,6 +509,31 @@ Cuando alguien deja el grupo, un admin prepara un permiso y una clave de sobre n
 - Si quien deja el grupo o el rol era admin, cambia también la clave de gestión.
 - Quien escribe con un permiso viejo recibe `auth_failed` y guarda su mensaje hasta tener el nuevo.
 - Quien sale por su cuenta espera hasta 60 segundos a que los demás tengan la clave para leer su despedida, y después se quita del buzón.
+
+### Borrado en grupos
+
+Rigen las reglas de la sección 10, con estas diferencias:
+
+- Cada cliente comprueba que quien pide borrar algo ajeno tenga permiso. Sin él, cumple solo la parte que escribió esa persona.
+- Si `Delete` llega antes que el mensaje, se guarda quién lo pidió y si podía borrar lo ajeno. Se guardan hasta 200 por persona.
+- `Clear` con permiso borra además todo lo de quienes ya no están. Quien lo pide puede no saber que existieron.
+- `Clear` no puede silenciar a otra persona: solo cubre lo que ese cliente ya recibió de ella o tiene en espera.
+- En grupos de hasta 20 personas, cada una confirma los mensajes y las órdenes. A alguien bloqueado no se le confirman sus mensajes.
+- Quien recibe confirmaciones cambia su clave Megolm cada 100 mensajes y la manda por Olm, así que ninguna sesión se usa mucho tiempo en un solo sentido.
+- El autoborrado y el modo temporal son cambios firmados del grupo. Cada mensaje lleva sus propias marcas.
+
+### Destruir un grupo
+
+1. El dueño borra sus mensajes y lo que tenía sin enviar, firma el cambio `Dissolve` y lo deja en el buzón.
+2. Cambia el permiso de escritura y no se lo dice a nadie. Después sale del buzón.
+3. Quien recibe el cambio borra los mensajes y las claves, quita el grupo de la lista y sale del buzón.
+4. El servidor elimina el buzón cuando no queda ningún lector. Los que no se conectan se eliminan a los 90 días.
+
+No hay vuelta atrás ni plazo que lo active solo. No llega a quien ya estaba fuera del grupo, que conserva lo que leyó hasta que lo borre.
+
+### Eliminar la cuenta estando en grupos
+
+Antes del primer paso de la sección 10, el cliente pide borrar lo que la persona escribió en cada grupo y sale. Si es la dueña, antes lo traspasa al admin más antiguo o, si no hay, al miembro más antiguo. Si está sola, lo destruye.
 
 ### Conexiones
 
