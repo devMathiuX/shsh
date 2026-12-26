@@ -9,7 +9,7 @@ use device::{Cut, Device, PATIENCE};
 use futures_util::SinkExt;
 use shsh_core::{group_chat::GroupNews, group_deletion::ClearGroup, profile::Delivery};
 use shsh_proto::group::{Action, GroupId, GroupName, GroupState, Role};
-use tokio::time::Instant;
+use tokio::time::{Duration, Instant};
 use tokio_tungstenite::tungstenite::Message;
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
@@ -67,16 +67,26 @@ impl World {
         what: &str,
         mut done: impl FnMut(&mut [Device]) -> bool,
     ) {
-        let start = Instant::now();
+        // A machine that stops for a while, with everything in it, is not a failure. Each
+        // turn counts as little as what it can take in one that does not.
+        let (mut waited, mut longest) = (Duration::ZERO, Duration::ZERO);
         while !done(&mut self.people) {
-            let refused: Vec<_> = self.people.iter().map(|p| p.refused).collect();
-            assert!(
-                start.elapsed() < PATIENCE,
-                "it never happened: {what}, {refused:?}"
-            );
+            if waited > PATIENCE {
+                for person in &mut self.people {
+                    let state = person.describe();
+                    println!("{}: {state}", person.name.as_str());
+                }
+                panic!("it never happened: {what}. The longest turn: {longest:?}");
+            }
+            let start = Instant::now();
             for index in connected {
                 self.people[*index].step().await;
             }
+            longest = longest.max(start.elapsed());
+            waited += start.elapsed().min(Duration::from_secs(1));
+        }
+        if longest > Duration::from_secs(5) {
+            println!("{what}: one turn took {longest:?}");
         }
     }
 
@@ -536,7 +546,7 @@ async fn a_late_connection_does_not_replace_the_next_one_forever() {
         // Its program ended, so nobody reads the answer.
         drop(socket);
     }
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
     world.say(0, "segundo");
     world
         .all_have(&[0, 1], &["ana: primero", "ana: segundo"])

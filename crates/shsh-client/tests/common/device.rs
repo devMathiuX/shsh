@@ -207,6 +207,39 @@ impl Device {
         }
     }
 
+    /// What it waits for, to explain why something did not happen.
+    pub fn describe(&mut self) -> String {
+        let now = self.now();
+        let sockets = self.sockets.len();
+        let engine = self.engine();
+        let wake_in = engine.wake_at_ms().map(|at| at.saturating_sub(now));
+        let mut text = format!("{sockets} connections, wakes in {wake_in:?} ms");
+        let profile = engine.profile();
+        let needs = profile.group_needs(now).unwrap();
+        for (group, needs) in profile.groups().unwrap().iter().zip(needs) {
+            let id = *group.chain.group();
+            let pending = profile.pending_for_group(&id).unwrap().len();
+            let messages = profile.group_messages(&id).unwrap();
+            let messages: Vec<_> = messages
+                .iter()
+                .map(|m| (m.author.as_str(), m.text.as_str(), m.delivery))
+                .collect();
+            let last = messages.len().saturating_sub(6);
+            text += &format!(
+                "\n  revision {}, {pending} to write, waits for {:?}, sealed {}, {:?}, write {}, update {}, messages {}: {:?}",
+                group.chain.revision(),
+                group.waiting_for,
+                group.has_sealed,
+                needs.state,
+                needs.write,
+                needs.update,
+                messages.len(),
+                &messages[last..],
+            );
+        }
+        text + &format!("\n  refused: {:?}", self.refused)
+    }
+
     pub fn damage(&mut self, frame: &[u8]) -> Vec<u8> {
         let mut frame = ClientFrame::decode(frame).unwrap();
         if let ClientMessage::Write { sealed, .. } = &mut frame.message {
