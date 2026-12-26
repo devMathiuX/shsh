@@ -6,6 +6,7 @@ pub mod contacts;
 pub mod display;
 pub mod engine;
 mod error;
+pub mod group;
 pub mod identity;
 pub mod mailbox;
 pub mod passphrase;
