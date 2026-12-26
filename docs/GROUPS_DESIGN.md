@@ -74,7 +74,7 @@ flowchart LR
 |---|---|---|---|
 | Qué ve el servidor | Varios buzones que reciben a la vez | Un buzón que leen varias personas: sabe que es un grupo, y su tamaño | Lo mismo que el buzón compartido |
 | Envíos por mensaje | Uno por miembro | Uno | Uno |
-| Si roban las claves de un equipo | Cada sesión se recupera al intercambiar mensajes | Se leen los mensajes siguientes hasta cambiar la clave del grupo | Se recupera cuando esa persona actualiza sus claves |
+| Si roban las claves de un equipo | Cada sesión se recupera al intercambiar mensajes | [Se leen los mensajes siguientes](https://spec.matrix.org/v1.18/olm-megolm/megolm/) hasta cambiar la clave del grupo | Se recupera cuando esa persona actualiza sus claves |
 | Servidor | Sin cambios | Hay que modificarlo | Hay que modificarlo, y además tiene que [ordenar los cambios](https://datatracker.ietf.org/doc/html/draft-xue-distributed-mls-02) |
 | Dependencias | Ninguna nueva | Ninguna nueva | Una nueva |
 | Tamaño razonable | Unas 10 personas | Más de 100 | Más de 100 |
