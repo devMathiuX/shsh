@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod content;
+pub mod group;
 pub mod mailbox;
 pub mod names;
 pub mod signing;
