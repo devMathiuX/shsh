@@ -8,12 +8,12 @@ use serde::{Deserialize, Serialize};
 use shsh_proto::{
     IdentityKeys, SignedKey,
     content::{MAX_TEXT_LEN, MessageId, Text},
-    group::{Action, GroupId, GroupName, Hash, Member, SignedChange},
+    group::{Action, GroupId, GroupName, Hash, SignedChange},
     group_content::{
         Encryption, GroupBody, GroupEnvelope, GroupLetter, MAX_CHANGES_PER_MESSAGE,
         MAX_NEWCOMER_KEYS, SharedKey,
     },
-    mailbox::{MailboxId, Secret},
+    mailbox::{MailboxId, Secret, is_sealed_size},
     names::{ServerName, Username},
 };
 use vodozemac::{
@@ -25,6 +25,7 @@ use zeroize::Zeroizing;
 use crate::{
     Error, Result,
     group::{Chain, Outcome, Snapshot},
+    group_access::{MailboxState, Rotation},
     identity::VerifiedIdentity,
     megolm::{Decrypted, OwnKey, TheirKey},
     profile::{Delivery, Profile, expiry},
@@ -38,6 +39,10 @@ use crate::{
 const MAX_HELD: usize = 100;
 /// After this, a letter is judged with what is known, even if a change is missing.
 const HOLD_MS: u64 = 60 * 60 * 1000;
+/// Over how long the identities of new members are asked for, at random.
+const CHECKS_SPREAD_MS: u64 = 24 * 60 * 60 * 1000;
+/// How long someone who was added has to connect before their keys are looked for.
+const MEET_WAIT_MS: u64 = 10 * 60 * 1000;
 /// How often the same person is asked for their key.
 const ASK_INTERVAL_MS: u64 = 60 * 60 * 1000;
 /// Keys of the same person that are kept, for letters that arrive late.
@@ -55,6 +60,7 @@ pub(crate) struct GroupMailbox {
     pub sealing_keys: Vec<Secret>,
     /// Only the owner and the admins have it.
     pub manage_key: Option<Secret>,
+    pub state: MailboxState,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -62,23 +68,34 @@ pub(crate) struct GroupRecord {
     pub chain: Chain,
     pub mailbox: GroupMailbox,
     own_key: Option<OwnKey>,
-    /// Who has `own_key`.
-    holders: Vec<Username>,
+    /// Who does not have `own_key` yet, and from which message on they have to read.
+    owed_keys: Vec<(Username, SharedKey)>,
+    /// Who has to be told how to use the mailbox now.
+    pub owed_access: Vec<Username>,
     /// Where the record of each of the others is.
-    peers: Vec<(Username, [u8; 16])>,
+    pub peers: Vec<(Username, [u8; 16])>,
+    /// The others who can manage the mailbox.
+    pub managers: Vec<Username>,
+    /// People who were let in, until the server knows the key they read with.
+    pub new_readers: Vec<(Username, [u8; 32])>,
+    pub rotation: Option<Rotation>,
     last_sent_seq: u64,
     last_number: u64,
     unread: u32,
 }
 
 impl GroupRecord {
-    fn new(chain: Chain, mailbox: GroupMailbox) -> Self {
+    pub fn new(chain: Chain, mailbox: GroupMailbox) -> Self {
         Self {
             chain,
             mailbox,
             own_key: None,
-            holders: Vec::new(),
+            owed_keys: Vec::new(),
+            owed_access: Vec::new(),
             peers: Vec::new(),
+            managers: Vec::new(),
+            new_readers: Vec::new(),
+            rotation: None,
             last_sent_seq: 0,
             last_number: 0,
             unread: 0,
@@ -88,10 +105,12 @@ impl GroupRecord {
 
 /// Another member, as this account knows them.
 #[derive(Serialize, Deserialize)]
-struct Peer {
+pub(crate) struct Peer {
     keys: IdentityKeys,
+    identity: Checked,
+    since_ms: u64,
     /// The key that they read the mailbox with, once someone said it.
-    reader: Option<[u8; 32]>,
+    pub reader: Option<[u8; 32]>,
     /// The latest first.
     group_keys: Vec<TheirKey>,
     sessions: Vec<StoredSession>,
@@ -100,6 +119,17 @@ struct Peer {
     last_asked_ms: Option<u64>,
     /// The last change that was known when they were asked for the next ones.
     asked_after: Option<Hash>,
+}
+
+/// Whether the server gives the same identity as the one who added this person.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum Checked {
+    /// It has to be asked at this moment. Asking for everyone at once would tell the
+    /// server who is in the group.
+    At(u64),
+    Same,
+    /// One of the two lies, so nothing is written for this person.
+    Different,
 }
 
 impl Item for Peer {
@@ -125,8 +155,24 @@ impl Item for MessageRecord {
 /// A letter that cannot be read or judged yet. Its identifier is the one of its delivery.
 #[derive(Serialize, Deserialize)]
 struct Held {
-    letter: GroupLetter,
+    letter: HeldLetter,
     since_ms: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+enum HeldLetter {
+    Open(GroupLetter),
+    /// Its key was not known. Whoever tells it may be slower than whoever uses it.
+    Sealed(Vec<u8>),
+}
+
+impl Held {
+    fn author(&self) -> Option<&Username> {
+        match &self.letter {
+            HeldLetter::Open(letter) => Some(&letter.author),
+            HeldLetter::Sealed(_) => None,
+        }
+    }
 }
 
 impl Item for Held {
@@ -135,8 +181,12 @@ impl Item for Held {
 
 /// A letter that the server did not accept yet, without its seal.
 #[derive(Serialize, Deserialize)]
-struct Outbox {
+pub(crate) struct Outbox {
     letter: GroupLetter,
+    /// What everyone could open when it was written.
+    sealing_key: [u8; 32],
+    /// Whether it says how to use the mailbox.
+    pub is_access: bool,
     persistent: bool,
     only: Option<[u8; 32]>,
     /// The message it carries, if it is one that is shown.
@@ -188,6 +238,8 @@ pub enum GroupNews {
     Contradiction,
     /// This account is no longer a member.
     Removed,
+    /// Who added this person and the server do not agree on who they are.
+    DifferentIdentity(Username),
 }
 
 /// Everything that someone needs to be in a group, given by whoever lets them in.
@@ -202,10 +254,8 @@ pub struct Welcome {
     pub readers: Vec<(Username, [u8; 32])>,
 }
 
-fn public_reader(read_key: &Secret) -> [u8; 32] {
-    *Ed25519SecretKey::from_slice(&read_key.0)
-        .public_key()
-        .as_bytes()
+pub(crate) fn public_key_of(key: &Secret) -> [u8; 32] {
+    *Ed25519SecretKey::from_slice(&key.0).public_key().as_bytes()
 }
 
 impl Profile {
@@ -218,6 +268,7 @@ impl Profile {
             permit: Secret(random()?),
             sealing_keys: vec![seal::generate().0],
             manage_key: Some(Secret(random()?)),
+            state: MailboxState::New,
         };
         let record = GroupRecord::new(chain, mailbox);
         self.store
@@ -234,7 +285,9 @@ impl Profile {
                     Ok(Group {
                         chain: record.chain,
                         unread: record.unread,
-                        waiting_for: held.map(|(_, held)| held.letter.author).collect(),
+                        waiting_for: held
+                            .filter_map(|(_, held)| held.author().cloned())
+                            .collect(),
                     })
                 })
                 .collect()
@@ -284,59 +337,6 @@ impl Profile {
         self.in_group(group, now_ms, |work| work.change(action))
     }
 
-    /// Lets a contact in who agreed to it. `reader` is the key that they will read the
-    /// mailbox with, and `keys` are one-time keys to share among the members.
-    ///
-    /// The server has to know the reader before they get the welcome.
-    pub fn admit(
-        &mut self,
-        group: &GroupId,
-        contact: &Username,
-        reader: [u8; 32],
-        keys: Vec<SignedKey>,
-        now_ms: u64,
-    ) -> Result<Welcome> {
-        self.in_group(group, now_ms, |work| {
-            let (_, contact) = work.records.contact(contact)?;
-            contact.check_can_write()?;
-            work.admit(&contact.username, &contact.keys, reader, keys)
-        })
-    }
-
-    /// Enters a group with what the one who invited this account gave.
-    pub fn join_group(&mut self, welcome: Welcome, read_key: Secret, now_ms: u64) -> Result<()> {
-        let chain = Chain::join(welcome.group, welcome.current)?;
-        let is_me = |member: &Member| member.keys == self.keys;
-        if !chain.member(&self.username).is_some_and(is_me) {
-            return Err(Error::NotAllowedInGroup);
-        }
-        // It is checked now, so that a useless one is not found out when writing.
-        seal::public_key(&welcome.sealing_key)?;
-        let mailbox = GroupMailbox {
-            id: welcome.mailbox,
-            read_key,
-            permit: welcome.permit,
-            sealing_keys: vec![welcome.sealing_key],
-            manage_key: None,
-        };
-        let group = welcome.group;
-        self.store
-            .transaction(|records| match records.group(&group) {
-                Err(Error::UnknownGroup) => records
-                    .insert_group(&GroupRecord::new(chain, mailbox))
-                    .map(drop),
-                Ok(_) => Err(Error::NotAllowedInGroup),
-                Err(error) => Err(error),
-            })?;
-        self.in_group(&group, now_ms, |work| {
-            work.settle()?;
-            for (username, reader) in welcome.readers {
-                work.change_peer(&username, |peer| peer.reader = Some(reader))?;
-            }
-            Ok(())
-        })
-    }
-
     /// Processes a letter from the mailbox of a group. After it, the delivery can be
     /// acknowledged: what could not be read yet is stored.
     ///
@@ -349,16 +349,7 @@ impl Profile {
         now_ms: u64,
     ) -> Result<Vec<GroupNews>> {
         self.in_group(group, now_ms, |work| {
-            let place = Destination::Group(&work.group.mailbox.id);
-            let keys = work.group.mailbox.sealing_keys.iter();
-            let letter = keys.into_iter().find_map(|key| {
-                seal::open::<GroupLetter>(work.server, place, &delivery_id, key, sealed)
-            });
-            // Whoever wrote it does not follow the protocol, or is out of the group.
-            let Some(letter) = letter else {
-                return Ok(Vec::new());
-            };
-            work.receive(delivery_id, letter)?;
+            work.receive(delivery_id, sealed)?;
             Ok(std::mem::take(&mut work.news))
         })
     }
@@ -377,8 +368,6 @@ impl Profile {
         self.store.transaction(|records| {
             let (id, record) = records.group(group)?;
             let mailbox = &record.mailbox;
-            let key = mailbox.sealing_keys.first().ok_or(Error::InvalidKey)?;
-            let key = seal::public_key(key)?;
             let place = Destination::Group(&mailbox.id);
             let outbox = records.items::<Outbox>(id)?.into_iter();
             outbox
@@ -389,7 +378,13 @@ impl Profile {
                         delivery_id,
                         persistent: item.persistent,
                         only: item.only,
-                        sealed: seal::seal(&server, place, &delivery_id, &key, &item.letter)?,
+                        sealed: seal::seal(
+                            &server,
+                            place,
+                            &delivery_id,
+                            &item.sealing_key,
+                            &item.letter,
+                        )?,
                     })
                 })
                 .collect()
@@ -419,8 +414,71 @@ impl Profile {
         })
     }
 
+    /// The members whose identity has to be asked to the server now.
+    pub fn members_to_check(&mut self, now_ms: u64) -> Result<Vec<Username>> {
+        self.find_peers(|_, _, peer| matches!(peer.identity, Checked::At(at) if at <= now_ms))
+    }
+
+    /// The members who did not connect since they could write to each other, and who need
+    /// the key of this account.
+    pub fn members_to_meet(&mut self, now_ms: u64) -> Result<Vec<Username>> {
+        self.find_peers(|group, name, peer| {
+            peer.sessions.is_empty()
+                && peer.identity != Checked::Different
+                && now_ms.saturating_sub(peer.since_ms) >= MEET_WAIT_MS
+                && group.owed_keys.iter().any(|(owed, _)| owed == name)
+        })
+    }
+
+    fn find_peers(
+        &mut self,
+        is_wanted: impl Fn(&GroupRecord, &Username, &Peer) -> bool,
+    ) -> Result<Vec<Username>> {
+        self.store.transaction(|records| {
+            let mut found = Vec::new();
+            for (id, group) in records.groups()? {
+                for (name, peer_id) in &group.peers {
+                    let peer: Option<Peer> = records.item(id, peer_id)?;
+                    if peer.is_some_and(|peer| is_wanted(&group, name, &peer))
+                        && !found.contains(name)
+                    {
+                        found.push(name.clone());
+                    }
+                }
+            }
+            Ok(found)
+        })
+    }
+
+    /// Compares the identity that the server gives for someone with the one they have in
+    /// each group, and starts a session with `key` where it was missing.
+    pub fn note_member(
+        &mut self,
+        identity: &VerifiedIdentity,
+        key: Option<&SignedKey>,
+        now_ms: u64,
+    ) -> Result<Vec<(GroupId, GroupNews)>> {
+        let mut news = Vec::new();
+        for group in self.groups()? {
+            let group = *group.chain.group();
+            let happened = self.in_group(&group, now_ms, |work| {
+                work.check_peer(identity.username(), identity.keys())?;
+                if let Some((_, peer)) = work.peer(identity.username())?
+                    && peer.identity == Checked::Same
+                    && peer.sessions.is_empty()
+                    && let Some(key) = key
+                {
+                    work.start_with(identity.username(), key)?;
+                }
+                Ok(std::mem::take(&mut work.news))
+            })?;
+            news.extend(happened.into_iter().map(|news| (group, news)));
+        }
+        Ok(news)
+    }
+
     /// Runs `work` on a group and stores the result, completely or not at all.
-    fn in_group<T>(
+    pub(crate) fn in_group<T>(
         &mut self,
         group: &GroupId,
         now_ms: u64,
@@ -428,33 +486,93 @@ impl Profile {
     ) -> Result<T> {
         let server = self.server().clone();
         let me = (&self.username, &self.keys);
-        self.store.transaction(|records| {
-            let (id, group) = records.group(group)?;
-            let mut state = Work {
-                records,
-                server: &server,
-                me,
-                id,
-                group,
-                now_ms,
-                news: Vec::new(),
-            };
-            let result = work(&mut state)?;
-            records.save_group(id, &state.group)?;
-            Ok(result)
-        })
+        self.store
+            .transaction(|records| in_group(records, &server, me, group, now_ms, work))
     }
 }
 
-/// A group inside a transaction.
-struct Work<'a, 'r> {
-    records: &'a Records<'r>,
-    server: &'a ServerName,
-    me: (&'a Username, &'a IdentityKeys),
-    id: i64,
-    group: GroupRecord,
+/// See [`Profile::in_group`].
+pub(crate) fn in_group<T>(
+    records: &Records<'_>,
+    server: &ServerName,
+    me: (&Username, &IdentityKeys),
+    group: &GroupId,
     now_ms: u64,
-    news: Vec<GroupNews>,
+    work: impl FnOnce(&mut Work<'_, '_>) -> Result<T>,
+) -> Result<T> {
+    let (id, group) = records.group(group)?;
+    let mut state = Work {
+        records,
+        server,
+        me,
+        id,
+        group,
+        now_ms,
+        news: Vec::new(),
+    };
+    let result = work(&mut state)?;
+    records.save_group(id, &state.group)?;
+    Ok(result)
+}
+
+/// Enters a group with what whoever let this account in gave.
+pub(crate) fn join(
+    records: &Records<'_>,
+    server: &ServerName,
+    me: (&Username, &IdentityKeys),
+    welcome: Welcome,
+    read_key: Secret,
+    now_ms: u64,
+) -> Result<()> {
+    let chain = Chain::join(welcome.group, welcome.current)?;
+    if chain.member(me.0).is_none_or(|member| member.keys != *me.1) {
+        return Err(Error::NotAllowedInGroup);
+    }
+    // It is checked now, so that a useless one is not found out when writing.
+    seal::public_key(&welcome.sealing_key)?;
+    let mailbox = GroupMailbox {
+        id: welcome.mailbox,
+        read_key,
+        permit: welcome.permit,
+        sealing_keys: vec![welcome.sealing_key],
+        manage_key: None,
+        state: MailboxState::Open,
+    };
+    let group = welcome.group;
+    let mut record = GroupRecord::new(chain, mailbox);
+    match records.group(&group) {
+        Err(Error::UnknownGroup) => {
+            records.insert_group(&record)?;
+        }
+        // They were in it before. What they read then stays.
+        Ok((id, old)) if old.mailbox.state == MailboxState::Closed => {
+            record.last_number = old.last_number;
+            record.last_sent_seq = old.last_sent_seq;
+            record.unread = old.unread;
+            records.save_group(id, &record)?;
+        }
+        Ok(_) => return Err(Error::NotAllowedInGroup),
+        Err(error) => return Err(error),
+    }
+    in_group(records, server, me, &group, now_ms, |work| {
+        work.settle()?;
+        work.update_managers(false)?;
+        for (username, reader) in welcome.readers {
+            work.change_peer(&username, |peer| peer.reader = Some(reader))?;
+        }
+        Ok(())
+    })
+}
+
+/// A group inside a transaction.
+pub(crate) struct Work<'a, 'r> {
+    pub records: &'a Records<'r>,
+    pub server: &'a ServerName,
+    pub me: (&'a Username, &'a IdentityKeys),
+    pub id: i64,
+    pub group: GroupRecord,
+    pub now_ms: u64,
+    pub news: Vec<GroupNews>,
 }
 
 /// What to do with a letter after trying to read it.
@@ -467,7 +585,7 @@ enum Read {
 impl Work<'_, '_> {
     // The other members.
 
-    fn peer(&self, username: &Username) -> Result<Option<([u8; 16], Peer)>> {
+    pub fn peer(&self, username: &Username) -> Result<Option<([u8; 16], Peer)>> {
         let Some((_, id)) = self.group.peers.iter().find(|(name, _)| name == username) else {
             return Ok(None);
         };
@@ -496,9 +614,7 @@ impl Work<'_, '_> {
                 kept.push((username, id));
             } else {
                 self.records.delete_item::<Peer>(self.id, &id)?;
-                // Whoever left must not read what comes next.
-                self.group.own_key = None;
-                self.group.holders.clear();
+                self.forget_key();
             }
         }
         for member in &self.group.chain.state().members {
@@ -507,8 +623,26 @@ impl Work<'_, '_> {
                 continue;
             }
             let id = random()?;
+            let identity = match self.records.contact(&member.username) {
+                Ok((_, contact)) if contact.keys == member.keys => Checked::Same,
+                Ok(_) => Checked::Different,
+                Err(Error::UnknownContact) => {
+                    let wait_ms = u64::from_le_bytes(random()?) % CHECKS_SPREAD_MS;
+                    Checked::At(self.now_ms.saturating_add(wait_ms))
+                }
+                Err(error) => return Err(error),
+            };
+            if identity == Checked::Different {
+                self.news
+                    .push(GroupNews::DifferentIdentity(member.username.clone()));
+            } else if let Some(key) = &self.group.own_key {
+                let key = SharedKey(key.share().to_vec());
+                self.group.owed_keys.push((member.username.clone(), key));
+            }
             let peer = Peer {
                 keys: member.keys,
+                identity,
+                since_ms: self.now_ms,
                 reader: None,
                 group_keys: Vec::new(),
                 sessions: Vec::new(),
@@ -520,7 +654,47 @@ impl Work<'_, '_> {
             kept.push((member.username.clone(), id));
         }
         self.group.peers = kept;
+        self.group
+            .new_readers
+            .retain(|(name, _)| self.group.chain.member(name).is_some());
         Ok(())
+    }
+
+    /// Drops the keys of a group that is over for this account.
+    pub fn forget_everyone(&mut self) -> Result<()> {
+        self.forget_key();
+        for (_, id) in std::mem::take(&mut self.group.peers) {
+            self.records.delete_item::<Peer>(self.id, &id)?;
+        }
+        for (id, _) in self.records.items::<Held>(self.id)? {
+            self.records.delete_item::<Held>(self.id, &id)?;
+        }
+        for (id, _) in self.records.items::<Outbox>(self.id)? {
+            self.records.delete_item::<Outbox>(self.id, &id)?;
+        }
+        Ok(())
+    }
+
+    /// The next message gets another key, which only the members of that moment receive.
+    fn forget_key(&mut self) {
+        self.group.own_key = None;
+        self.group.owed_keys.clear();
+    }
+
+    /// Notes the identity that the server gives for a member.
+    fn check_peer(&mut self, username: &Username, keys: &IdentityKeys) -> Result<()> {
+        let Some((id, mut peer)) = self.peer(username)? else {
+            return Ok(());
+        };
+        if peer.keys == *keys {
+            peer.identity = Checked::Same;
+        } else if peer.identity != Checked::Different {
+            peer.identity = Checked::Different;
+            self.forget_key();
+            self.news
+                .push(GroupNews::DifferentIdentity(username.clone()));
+        }
+        self.records.save_item(self.id, &id, &peer)
     }
 
     // Writing.
@@ -555,42 +729,37 @@ impl Work<'_, '_> {
         self.records.save_item(self.id, &id, &message)
     }
 
-    fn change(&mut self, action: Action) -> Result<SignedChange> {
+    pub fn change(&mut self, action: Action) -> Result<SignedChange> {
         let account = self.records.account()?.account;
         let chain = &mut self.group.chain;
         let change = chain.propose(&account, self.server, self.me.0, action)?;
         // It is encrypted before settling, so that whoever is removed also learns it.
         self.write(GroupBody::Changes(vec![change.clone()]))?;
         self.settle()?;
+        if matches!(&change.change.action, Action::Remove(name) if name != self.me.0) {
+            self.rotate(false)?;
+        }
+        self.update_managers(true)?;
         Ok(change)
     }
 
-    fn admit(
+    /// Lets someone in who agreed to it. `reader` is the key that they will read the
+    /// mailbox with, and `one_time_keys` are to share among the members.
+    ///
+    /// The server has to know the reader before they get the welcome.
+    pub fn admit(
         &mut self,
         username: &Username,
         keys: &IdentityKeys,
         reader: [u8; 32],
         one_time_keys: Vec<SignedKey>,
-    ) -> Result<Welcome> {
+    ) -> Result<()> {
+        let others: Vec<_> = self.group.peers.iter().map(|(n, _)| n.clone()).collect();
         self.change(Action::Add {
             username: username.clone(),
             keys: *keys,
         })?;
-        let mut readers = vec![(
-            self.me.0.clone(),
-            public_reader(&self.group.mailbox.read_key),
-        )];
-        let mut others = Vec::new();
-        for (name, id) in &self.group.peers {
-            if name != username {
-                let peer: Option<Peer> = self.records.item(self.id, id)?;
-                readers.extend(
-                    peer.and_then(|peer| peer.reader)
-                        .map(|key| (name.clone(), key)),
-                );
-                others.push(name.clone());
-            }
-        }
+        self.group.new_readers.push((username.clone(), reader));
         let mut one_time_keys = one_time_keys.into_iter();
         let own = one_time_keys.next();
         let shared: Vec<_> = others.into_iter().zip(one_time_keys).collect();
@@ -603,9 +772,19 @@ impl Work<'_, '_> {
                 keys: shared[from..to].to_vec(),
             })?;
         }
-        self.meet(username, reader, own.as_ref())?;
+        self.meet(username, reader, own.as_ref())
+    }
 
+    /// What someone needs to enter, as the group is now.
+    pub fn welcome(&self) -> Result<Welcome> {
         let mailbox = &self.group.mailbox;
+        let mut readers = vec![(self.me.0.clone(), public_key_of(&mailbox.read_key))];
+        for (name, id) in &self.group.peers {
+            let peer: Option<Peer> = self.records.item(self.id, id)?;
+            if let Some(reader) = peer.and_then(|peer| peer.reader) {
+                readers.push((name.clone(), reader));
+            }
+        }
         let sealing_key = mailbox.sealing_keys.first().ok_or(Error::InvalidKey)?;
         Ok(Welcome {
             group: *self.group.chain.group(),
@@ -617,33 +796,56 @@ impl Work<'_, '_> {
         })
     }
 
-    /// Starts a session with someone who was just added, and gives them the key.
+    /// Starts to deal with someone who was just added.
     fn meet(
         &mut self,
         username: &Username,
         reader: [u8; 32],
         key: Option<&SignedKey>,
     ) -> Result<()> {
+        self.change_peer(username, |peer| {
+            peer.reader.get_or_insert(reader);
+        })?;
+        match key {
+            Some(key) => self.start_with(username, key),
+            None => Ok(()),
+        }
+    }
+
+    /// Starts a session with a one-time key of someone, unless there is one, and gives them
+    /// the key of this account. A key that is not valid is ignored.
+    fn start_with(&mut self, username: &Username, key: &SignedKey) -> Result<()> {
         let Some((id, mut peer)) = self.peer(username)? else {
             return Ok(());
         };
-        if peer.reader.is_none() {
-            peer.reader = Some(reader);
-        }
         let identity = VerifiedIdentity::of_member(self.server, username, &peer.keys);
-        let key = key.and_then(|key| identity.verify_key(key).ok());
-        let mut has_started = false;
-        if let Some(key) = key.filter(|_| peer.sessions.is_empty()) {
-            // A key that nobody can have is the fault of who gave it.
-            if let Ok(session) = session::start(&self.records.account()?.account, &key) {
-                peer.add_session(session);
-                has_started = true;
+        let Ok(key) = identity.verify_key(key) else {
+            return Ok(());
+        };
+        if !peer.sessions.is_empty() {
+            return Ok(());
+        }
+        let Ok(session) = session::start(&self.records.account()?.account, &key) else {
+            return Ok(());
+        };
+        peer.add_session(session);
+        self.records.save_item(self.id, &id, &peer)?;
+        // They need a letter of the session to answer, even if nobody writes.
+        self.renew_key();
+        self.pay(username)
+    }
+
+    /// Gives someone what they had to get as soon as there was a session with them.
+    fn pay(&mut self, username: &Username) -> Result<()> {
+        let owed = |(name, _): &(Username, _)| name == username;
+        if let Some(position) = self.group.owed_keys.iter().position(owed) {
+            let (_, key) = self.group.owed_keys[position].clone();
+            if self.write_to(username, GroupBody::Key(key))? {
+                self.group.owed_keys.remove(position);
             }
         }
-        self.records.save_item(self.id, &id, &peer)?;
-        if has_started {
-            self.renew_key();
-            self.give_key(username)?;
+        if self.group.owed_access.contains(username) && self.give_access(username)? {
+            self.group.owed_access.retain(|name| name != username);
         }
         Ok(())
     }
@@ -652,37 +854,19 @@ impl Work<'_, '_> {
     fn renew_key(&mut self) {
         let is_spent = |key: &OwnKey| key.is_spent(self.now_ms);
         if self.group.own_key.as_ref().is_none_or(is_spent) {
-            self.group.own_key = Some(OwnKey::new(self.now_ms));
-            self.group.holders.clear();
+            let key = OwnKey::new(self.now_ms);
+            let shared = SharedKey(key.share().to_vec());
+            let names = self.group.peers.iter().map(|(name, _)| name);
+            self.group.owed_keys = names.map(|name| (name.clone(), shared.clone())).collect();
+            self.group.own_key = Some(key);
         }
-    }
-
-    /// Gives the key to someone, unless there is no session with them yet.
-    fn give_key(&mut self, username: &Username) -> Result<()> {
-        let Some(key) = &self.group.own_key else {
-            return Ok(());
-        };
-        let body = GroupBody::Key(SharedKey(key.share().to_vec()));
-        if self.write_to(username, body)? {
-            self.group.holders.retain(|holder| holder != username);
-            self.group.holders.push(username.clone());
-        }
-        Ok(())
     }
 
     /// Writes to everyone, after giving the key to whoever does not have it.
     fn write(&mut self, body: GroupBody) -> Result<(MessageId, u64)> {
         self.renew_key();
-        let missing: Vec<_> = self
-            .group
-            .peers
-            .iter()
-            .map(|(name, _)| name)
-            .filter(|name| !self.group.holders.contains(name))
-            .cloned()
-            .collect();
-        for username in &missing {
-            self.give_key(username)?;
+        for (username, _) in self.group.owed_keys.clone() {
+            self.pay(&username)?;
         }
 
         // The server keeps the changes until everyone has them.
@@ -694,6 +878,8 @@ impl Work<'_, '_> {
         let ciphertext = key.encrypt(&padded)?;
         let outbox = Outbox {
             letter: self.letter(Encryption::Megolm, ciphertext),
+            sealing_key: self.sealing_key(0)?,
+            is_access: false,
             persistent,
             only: None,
             message: is_text.then_some(envelope.message_id),
@@ -703,10 +889,14 @@ impl Work<'_, '_> {
     }
 
     /// Writes to one member. Returns `false` if there is no session with them.
-    fn write_to(&mut self, username: &Username, body: GroupBody) -> Result<bool> {
+    pub fn write_to(&mut self, username: &Username, body: GroupBody) -> Result<bool> {
         let Some((id, mut peer)) = self.peer(username)? else {
             return Ok(false);
         };
+        if peer.identity == Checked::Different {
+            return Ok(false);
+        }
+        let is_access = matches!(body, GroupBody::Access { .. });
         let envelope = self.envelope(Some(peer.keys.ed25519), body)?;
         let padded = envelope.encode().map_err(|_| Error::MessageTooLarge)?;
         let latest = peer.sessions.iter_mut().max_by_key(|s| s.priority());
@@ -727,6 +917,9 @@ impl Work<'_, '_> {
         };
         let outbox = Outbox {
             letter: self.letter(encryption, ciphertext),
+            // They do not have the new one yet if this letter tells it.
+            sealing_key: self.sealing_key(usize::from(is_access))?,
+            is_access,
             persistent: true,
             // If the reader is not known, everyone gets it but only one can open it.
             only: peer.reader,
@@ -751,6 +944,13 @@ impl Work<'_, '_> {
         })
     }
 
+    /// What to seal with: the current key is 0, and the one before is 1 if there is one.
+    fn sealing_key(&self, age: usize) -> Result<[u8; 32]> {
+        let keys = &self.group.mailbox.sealing_keys;
+        let key = keys.get(age).or(keys.first()).ok_or(Error::InvalidKey)?;
+        seal::public_key(key)
+    }
+
     fn letter(&self, encryption: Encryption, ciphertext: Vec<u8>) -> GroupLetter {
         GroupLetter {
             author: self.me.0.clone(),
@@ -761,45 +961,67 @@ impl Work<'_, '_> {
 
     // Reading.
 
-    fn receive(&mut self, delivery_id: [u8; 16], letter: GroupLetter) -> Result<()> {
-        if letter.author == *self.me.0 {
-            return Ok(());
+    fn receive(&mut self, delivery_id: [u8; 16], sealed: &[u8]) -> Result<()> {
+        let letter = match self.open(&delivery_id, sealed) {
+            Some(letter) if letter.author == *self.me.0 => return Ok(()),
+            Some(letter) => match self.read(&letter, false)? {
+                Read::Done => return Ok(()),
+                Read::Later => HeldLetter::Open(letter),
+            },
+            None if is_sealed_size(sealed.len()) => HeldLetter::Sealed(sealed.to_vec()),
+            None => return Ok(()),
+        };
+        let since_ms = self.now_ms;
+        self.hold(&delivery_id, &Held { letter, since_ms })
+    }
+
+    fn open(&self, delivery_id: &[u8; 16], sealed: &[u8]) -> Option<GroupLetter> {
+        let mailbox = &self.group.mailbox;
+        let place = Destination::Group(&mailbox.id);
+        let mut keys = mailbox.sealing_keys.iter();
+        keys.find_map(|key| seal::open(self.server, place, delivery_id, key, sealed))
+    }
+
+    fn hold(&mut self, delivery_id: &[u8; 16], letter: &Held) -> Result<()> {
+        let held = self.records.items::<Held>(self.id)?;
+        // Someone who only writes what nobody can read must not push out the others.
+        let mut of_author = held.iter().filter(|(_, h)| h.author() == letter.author());
+        let excess = if of_author.clone().count() >= MAX_HELD / 4 {
+            of_author.next()
+        } else if held.len() >= MAX_HELD {
+            held.first()
+        } else {
+            None
+        };
+        if let Some((oldest, _)) = excess {
+            self.records.delete_item::<Held>(self.id, oldest)?;
         }
-        if let Read::Later = self.read(&letter, false)? {
-            let held = self.records.items::<Held>(self.id)?;
-            // Someone who only writes what nobody can read must not push out the others.
-            let author = &letter.author;
-            let of_author = held
-                .iter()
-                .filter(|(_, held)| held.letter.author == *author);
-            let excess = if of_author.clone().count() >= MAX_HELD / 4 {
-                of_author.map(|(id, _)| id).next()
-            } else if held.len() >= MAX_HELD {
-                held.first().map(|(id, _)| id)
-            } else {
-                None
-            };
-            if let Some(oldest) = excess {
-                self.records.delete_item::<Held>(self.id, oldest)?;
-            }
-            let since_ms = self.now_ms;
-            let held = Held { letter, since_ms };
-            self.records.save_item(self.id, &delivery_id, &held)?;
-        }
-        Ok(())
+        self.records.save_item(self.id, delivery_id, letter)
     }
 
     /// Tries again with what was waiting. The letters of `answered` are not held any more
     /// because of a change that is not known, since they already said what they know.
-    fn retry(&mut self, answered: Option<&Username>) -> Result<()> {
-        for (id, held) in self.records.items::<Held>(self.id)? {
+    pub fn retry(&mut self, answered: Option<&Username>) -> Result<()> {
+        for (id, mut held) in self.records.items::<Held>(self.id)? {
             let is_old = self.now_ms.saturating_sub(held.since_ms) >= HOLD_MS;
-            let judge = is_old || answered == Some(&held.letter.author);
+            let judge = is_old || answered.is_some_and(|name| held.author() == Some(name));
             // Reading it may retry the rest, so it must not be there twice.
             if !self.records.delete_item::<Held>(self.id, &id)? {
                 continue;
             }
-            if let Read::Later = self.read(&held.letter, judge)? {
+            if let HeldLetter::Sealed(sealed) = &held.letter {
+                match self.open(&id, sealed) {
+                    Some(letter) if letter.author == *self.me.0 => continue,
+                    Some(letter) => held.letter = HeldLetter::Open(letter),
+                    None if is_old => continue,
+                    None => {}
+                }
+            }
+            let is_done = match &held.letter {
+                HeldLetter::Open(letter) => matches!(self.read(letter, judge)?, Read::Done),
+                HeldLetter::Sealed(_) => false,
+            };
+            if !is_done {
                 self.records.save_item(self.id, &id, &held)?;
             }
         }
@@ -845,7 +1067,9 @@ impl Work<'_, '_> {
         let depends = matches!(
             &envelope,
             Some(GroupEnvelope {
-                body: GroupBody::Text { .. } | GroupBody::Newcomer { .. },
+                body: GroupBody::Text { .. }
+                    | GroupBody::Newcomer { .. }
+                    | GroupBody::Access { .. },
                 ..
             })
         );
@@ -857,6 +1081,10 @@ impl Work<'_, '_> {
             return Ok(Read::Later);
         }
         self.records.save_item(self.id, &id, &peer)?;
+        if is_direct {
+            // It may have started the session that was missing.
+            self.pay(author)?;
+        }
         if let Some(envelope) = envelope {
             self.obey(envelope)?;
         }
@@ -999,11 +1227,22 @@ impl Work<'_, '_> {
             }
             GroupBody::NeedKey => {
                 self.renew_key();
-                self.give_key(&sender)?;
+                let is_owed = self.group.owed_keys.iter().any(|(name, _)| *name == sender);
+                if let Some(key) = self.group.own_key.as_ref().filter(|_| !is_owed) {
+                    let key = SharedKey(key.share().to_vec());
+                    self.group.owed_keys.push((sender.clone(), key));
+                }
+                self.pay(&sender)?;
             }
             GroupBody::NeedChanges { after } => self.tell_changes(&sender, &after)?,
-            // Nobody can be given another access until members can be removed.
-            GroupBody::Access { .. } => {}
+            GroupBody::Access {
+                permit,
+                sealing_key,
+                manage_key,
+            } => {
+                let known = envelope.known == *self.group.chain.hash();
+                self.take_access(&sender, permit, sealing_key, manage_key, known)?;
+            }
         }
         Ok(())
     }
@@ -1039,7 +1278,16 @@ impl Work<'_, '_> {
         self.settle()?;
         if self.group.chain.member(self.me.0).is_none() {
             self.news.push(GroupNews::Removed);
-            return Ok(());
+            return self.close();
+        }
+        // Whoever removes someone takes care of the mailbox, but whoever leaves cannot.
+        let left = changes.iter().map(|signed| &signed.change).any(|change| {
+            change.action == Action::Remove(change.author.clone())
+                && self.group.chain.member(&change.author).is_none()
+        });
+        self.update_managers(false)?;
+        if left {
+            self.rotate(true)?;
         }
         for signed in lost {
             if signed.change.author == *self.me.0 {

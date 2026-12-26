@@ -26,6 +26,7 @@ use zeroize::Zeroizing;
 use crate::{
     Error, Result,
     group_chat::GroupRecord,
+    group_invites::Invitation,
     mailbox::OwnMailbox,
     privacy::{Order, Shared},
     session::StoredSession,
@@ -89,6 +90,10 @@ const UPDATES: [&str; 1] = ["
 CREATE TABLE groups (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     chat_key BLOB NOT NULL,
+    sealed BLOB NOT NULL
+) STRICT;
+CREATE TABLE invitations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     sealed BLOB NOT NULL
 ) STRICT;
 CREATE TABLE group_items (
@@ -299,7 +304,7 @@ impl Store {
     pub fn destroy_keys(&mut self) -> Result<()> {
         self.transaction(|records| {
             records.connection.execute_batch(
-                "DELETE FROM vault; UPDATE contacts SET chat_key = x''; DELETE FROM account; DELETE FROM group_items; DELETE FROM groups;",
+                "DELETE FROM vault; UPDATE contacts SET chat_key = x''; DELETE FROM account; DELETE FROM group_items; DELETE FROM groups; DELETE FROM invitations;",
             )?;
             Ok(())
         })
@@ -675,6 +680,41 @@ impl Records<'_> {
             "UPDATE groups SET sealed = ?2 WHERE id = ?1",
             params![id, sealed],
         )?;
+        Ok(())
+    }
+
+    pub fn invitations(&self) -> Result<Vec<(i64, Invitation)>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT id, sealed FROM invitations ORDER BY id")?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.map(|row| {
+            let (id, sealed): (i64, Vec<u8>) = row?;
+            let context = id_context("invitation", id)?;
+            Ok((id, open_json(self.master, &context, &sealed)?))
+        })
+        .collect()
+    }
+
+    pub fn insert_invitation(&self, invitation: &Invitation) -> Result<()> {
+        // The identifier is part of the associated data, so it has to exist first.
+        self.connection
+            .execute("INSERT INTO invitations (sealed) VALUES (x'')", [])?;
+        self.save_invitation(self.connection.last_insert_rowid(), invitation)
+    }
+
+    pub fn save_invitation(&self, id: i64, invitation: &Invitation) -> Result<()> {
+        let sealed = seal_json(self.master, &id_context("invitation", id)?, invitation)?;
+        self.connection.execute(
+            "UPDATE invitations SET sealed = ?2 WHERE id = ?1",
+            params![id, sealed],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_invitation(&self, id: i64) -> Result<()> {
+        self.connection
+            .execute("DELETE FROM invitations WHERE id = ?1", [id])?;
         Ok(())
     }
 

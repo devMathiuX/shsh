@@ -7,7 +7,9 @@ use thiserror::Error;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::{
-    IdentityKeys,
+    IdentityKeys, SignedKey,
+    group::{GroupId, GroupName, MAX_MEMBERS, Permissions},
+    group_content::SharedKey,
     mailbox::MailboxAddress,
     names::Username,
     padding::{pad, unpad},
@@ -16,6 +18,10 @@ use crate::{
 pub const CONTENT_VERSION: u8 = 1;
 pub const MAX_TEXT_LEN: usize = 4096;
 pub const MAX_IDS: usize = 32;
+/// One-time keys that fit in one [`Body::GroupKeys`].
+pub const MAX_GROUP_KEYS: usize = 64;
+pub const WELCOME_PART_LEN: usize = 7000;
+pub const MAX_WELCOME_PARTS: u8 = 8;
 
 /// Total sizes that a padded message can have.
 pub const PADDED_SIZES: [usize; 4] = [256, 1024, 4096, 8192];
@@ -96,6 +102,33 @@ pub enum Body {
         order_ids: Vec<MessageId>,
     },
     SessionReset,
+    /// With what someone needs to decide whether to enter a group.
+    GroupInvite {
+        group: GroupId,
+        name: GroupName,
+        members: Vec<Username>,
+        permissions: Permissions,
+    },
+    GroupDecline {
+        group: GroupId,
+    },
+    /// One-time keys for the members of a group. They come before the acceptance.
+    GroupKeys {
+        group: GroupId,
+        keys: Vec<SignedKey>,
+    },
+    GroupAccept {
+        group: GroupId,
+        /// The Ed25519 key that they will read the mailbox of the group with.
+        reader: [u8; 32],
+    },
+    /// Everything that is needed to be in the group, which may not fit in one message.
+    GroupWelcome {
+        group: GroupId,
+        part: u8,
+        parts: u8,
+        bytes: SharedKey,
+    },
 }
 
 impl Body {
@@ -174,6 +207,11 @@ impl Envelope {
             Body::Receipt { message_ids: ids } | Body::DeletionApplied { order_ids: ids } => {
                 ids.len() <= MAX_IDS
             }
+            Body::GroupInvite { members, .. } => members.len() <= MAX_MEMBERS,
+            Body::GroupKeys { keys, .. } => keys.len() <= MAX_GROUP_KEYS,
+            Body::GroupWelcome {
+                part, parts, bytes, ..
+            } => part < parts && *parts <= MAX_WELCOME_PARTS && bytes.0.len() <= WELCOME_PART_LEN,
             _ => true,
         };
 
@@ -219,6 +257,36 @@ mod tests {
         }
     }
 
+    fn invite(members: usize) -> Body {
+        Body::GroupInvite {
+            group: [1; 16],
+            name: "ñ".repeat(40).try_into().unwrap(),
+            members: vec!["a".repeat(20).parse().unwrap(); members],
+            permissions: Permissions::OPEN,
+        }
+    }
+
+    fn group_keys(count: usize) -> Body {
+        let key = SignedKey {
+            kind: crate::KeyKind::OneTime,
+            key: [255; 32],
+            signature: crate::Signature([255; 64]),
+        };
+        Body::GroupKeys {
+            group: [1; 16],
+            keys: vec![key; count],
+        }
+    }
+
+    fn welcome(len: usize) -> Body {
+        Body::GroupWelcome {
+            group: [1; 16],
+            part: 7,
+            parts: 8,
+            bytes: SharedKey(vec![211; len]),
+        }
+    }
+
     #[test]
     fn round_trips_every_body() {
         let bodies = [
@@ -251,6 +319,14 @@ mod tests {
                 order_ids: vec![[5; 16]],
             },
             Body::SessionReset,
+            invite(MAX_MEMBERS),
+            Body::GroupDecline { group: [1; 16] },
+            group_keys(MAX_GROUP_KEYS),
+            Body::GroupAccept {
+                group: [1; 16],
+                reader: [2; 32],
+            },
+            welcome(WELCOME_PART_LEN),
         ];
 
         for (position, body) in bodies.into_iter().enumerate() {
@@ -283,6 +359,14 @@ mod tests {
             message_ids: vec![[0; 16]; MAX_IDS + 1],
         });
         assert_eq!(too_many.encode().unwrap_err(), ContentError::TooLarge);
+
+        for body in [
+            invite(MAX_MEMBERS + 1),
+            group_keys(MAX_GROUP_KEYS + 1),
+            welcome(WELCOME_PART_LEN + 1),
+        ] {
+            assert!(envelope(body).encode().is_err());
+        }
     }
 
     #[test]
@@ -325,7 +409,7 @@ mod tests {
         );
 
         let mut unknown_body = valid.to_vec();
-        unknown_body[2 + len - 1] = 11;
+        unknown_body[2 + len - 1] = 99;
         assert_eq!(
             Envelope::decode(&unknown_body),
             Err(ContentError::Unsupported)

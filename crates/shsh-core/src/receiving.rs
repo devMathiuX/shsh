@@ -11,6 +11,7 @@ use zeroize::Zeroizing;
 use crate::{
     Error, Result,
     contacts::{Introduction, MAX_REQUESTS, Status},
+    group_invites::obey_invitation,
     identity::VerifiedIdentity,
     privacy::obey,
     profile::{Incoming, Profile, add_session, expiry, send},
@@ -273,6 +274,16 @@ fn apply(
                     message.delivery = Some(Delivery::Delivered);
                     records.save_message(contact_id, id, &message)?;
                 }
+            }
+        }
+        Body::GroupInvite { .. }
+        | Body::GroupDecline { .. }
+        | Body::GroupKeys { .. }
+        | Body::GroupAccept { .. }
+        | Body::GroupWelcome { .. } => {
+            let from = (contact_id, &mut *contact);
+            if !obey_invitation(records, me, from, &envelope.body, now_ms)? {
+                return Ok(Received::Discarded);
             }
         }
         body => {

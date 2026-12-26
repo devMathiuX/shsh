@@ -50,7 +50,7 @@ fn a_database_of_the_first_version_is_updated_and_keeps_everything() {
     beto.close();
     // Version 4 has everything that this version has, except for the groups.
     let old = Connection::open(beto.path()).unwrap();
-    old.execute_batch("DROP TABLE group_items; DROP TABLE groups; PRAGMA user_version = 4;")
+    old.execute_batch("DROP TABLE invitations; DROP TABLE group_items; DROP TABLE groups; PRAGMA user_version = 4;")
         .unwrap();
     drop(old);
 

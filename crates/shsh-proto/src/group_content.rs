@@ -20,7 +20,8 @@ pub const MAX_NEWCOMER_KEYS: usize = 50;
 /// The size of an exported Megolm key.
 pub const MEGOLM_KEY_LEN: usize = 1 + 4 + 128 + 32 + 64;
 
-/// The key that someone writes to the group with. Wiped on drop and never printed.
+/// Bytes that carry keys, such as the one that someone writes to a group with. Wiped on
+/// drop and never printed.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 #[serde(transparent)]
 pub struct SharedKey(pub Vec<u8>);
