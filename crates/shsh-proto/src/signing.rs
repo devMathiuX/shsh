@@ -15,6 +15,8 @@ pub const DELETE_MAILBOX: &str = "shsh/v2/delete-mailbox";
 pub const SEAL: &str = "shsh/v2/seal";
 pub const VERIFICATION_CODE: &str = "shsh/v1/verification-code";
 pub const DELETED_USERNAME: &str = "shsh/v1/deleted-username";
+pub const GROUP_CHANGE: &str = "shsh/v1/group-change";
+pub const GROUP_STATE: &str = "shsh/v1/group-state";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
 #[error("a field is longer than 65535 bytes")]

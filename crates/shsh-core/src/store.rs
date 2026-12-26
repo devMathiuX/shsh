@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use shsh_proto::{
     IdentityKeys, SignedKey,
     content::{MessageId, Text},
+    group::GroupId,
     mailbox::{MailboxAddress, Secret},
     names::{ServerName, Username},
     signing,
@@ -24,13 +25,17 @@ use zeroize::Zeroizing;
 
 use crate::{
     Error, Result,
+    group::Chain,
     mailbox::OwnMailbox,
     privacy::{Order, Shared},
     session::StoredSession,
     vault::{SealKey, WrappedMasterKey},
 };
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
+/// The version that 0.1.0 creates. New databases also start with it and are then updated,
+/// so that both end up the same.
+const FIRST_VERSION: i64 = 4;
 const SCHEMA: &str = "
 CREATE TABLE vault (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -78,6 +83,14 @@ CREATE TABLE outbox (
     sealed BLOB NOT NULL
 ) STRICT;
 ";
+/// What each version changed, from the one after [`FIRST_VERSION`]. Once a version was
+/// published, its step cannot change.
+const UPDATES: [&str; 1] = ["
+CREATE TABLE groups (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sealed BLOB NOT NULL
+) STRICT;
+"];
 
 pub struct AccountRecord {
     pub server: ServerName,
@@ -231,9 +244,7 @@ impl Store {
         };
         store.transaction(|records| {
             records.connection.execute_batch(SCHEMA)?;
-            records
-                .connection
-                .pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            records.update(FIRST_VERSION)?;
             records.connection.execute(
                 "INSERT INTO vault VALUES (1, ?1, ?2, ?3, ?4, ?5)",
                 params![
@@ -253,12 +264,16 @@ impl Store {
         restrict_permissions(path)?;
         let connection = connect(path)?;
         let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version != SCHEMA_VERSION {
+        if !(FIRST_VERSION..=SCHEMA_VERSION).contains(&version) {
             return Err(Error::UnsupportedDatabase);
         }
 
         let master = read_vault(&connection)?.unlock(password)?;
-        Ok(Self { connection, master })
+        let mut store = Self { connection, master };
+        if version < SCHEMA_VERSION {
+            store.transaction(|records| records.update(version))?;
+        }
+        Ok(store)
     }
 
     pub fn check_password(&self, password: &SecretString) -> Result<()> {
@@ -269,7 +284,7 @@ impl Store {
     pub fn destroy_keys(&mut self) -> Result<()> {
         self.transaction(|records| {
             records.connection.execute_batch(
-                "DELETE FROM vault; UPDATE contacts SET chat_key = x''; DELETE FROM account;",
+                "DELETE FROM vault; UPDATE contacts SET chat_key = x''; DELETE FROM account; DELETE FROM groups;",
             )?;
             Ok(())
         })
@@ -307,6 +322,18 @@ pub struct Records<'a> {
 }
 
 impl Records<'_> {
+    /// Brings a database of an older version up to date.
+    fn update(&self, from: i64) -> Result<()> {
+        for (version, step) in (FIRST_VERSION + 1..).zip(UPDATES) {
+            if version > from {
+                self.connection.execute_batch(step)?;
+            }
+        }
+        self.connection
+            .pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        Ok(())
+    }
+
     pub fn account(&self) -> Result<AccountRecord> {
         let sealed: Vec<u8> =
             self.connection
@@ -588,6 +615,42 @@ impl Records<'_> {
         sealed
             .map(|sealed| open_record(self.master, &context("outbox", &[id])?, &sealed))
             .transpose()
+    }
+
+    pub fn groups(&self) -> Result<Vec<(i64, Chain)>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT id, sealed FROM groups ORDER BY id")?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.map(|row| {
+            let (id, sealed): (i64, Vec<u8>) = row?;
+            let group = open_record(self.master, &id_context("group", id)?, &sealed)?;
+            Ok((id, group))
+        })
+        .collect()
+    }
+
+    pub fn group(&self, group: &GroupId) -> Result<(i64, Chain)> {
+        self.groups()?
+            .into_iter()
+            .find(|(_, chain)| chain.group() == group)
+            .ok_or(Error::UnknownGroup)
+    }
+
+    pub fn insert_group(&self, group: &Chain) -> Result<()> {
+        // The identifier is part of the associated data, so it has to exist first.
+        self.connection
+            .execute("INSERT INTO groups (sealed) VALUES (x'')", [])?;
+        self.save_group(self.connection.last_insert_rowid(), group)
+    }
+
+    pub fn save_group(&self, id: i64, group: &Chain) -> Result<()> {
+        let sealed = seal_record(self.master, &id_context("group", id)?, group)?;
+        self.connection.execute(
+            "UPDATE groups SET sealed = ?2 WHERE id = ?1",
+            params![id, sealed],
+        )?;
+        Ok(())
     }
 
     fn chat_key(&self, contact_id: i64) -> Result<SealKey> {

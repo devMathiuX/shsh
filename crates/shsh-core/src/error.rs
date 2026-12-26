@@ -29,6 +29,14 @@ pub enum Error {
     SendWindowFull,
     #[error("too many deletions were not confirmed by the contact")]
     TooManyDeletions,
+    #[error("the group does not exist")]
+    UnknownGroup,
+    #[error("the role in the group does not allow it")]
+    NotAllowedInGroup,
+    #[error("the group has no room for anyone else")]
+    GroupFull,
+    #[error("a change of the group does not follow from the one before")]
+    InvalidGroupChange,
     #[error("the message is too large")]
     MessageTooLarge,
     #[error("the operating system could not provide random bytes")]
