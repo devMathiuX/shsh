@@ -17,7 +17,7 @@ use shsh_proto::{
 };
 use vodozemac::{Ed25519PublicKey, Ed25519Signature, olm::Account};
 
-use crate::{Error, Result, profile::Profile, vault::random};
+use crate::{Error, Result};
 
 /// How many changes can still be replaced by another branch.
 const MAX_CHANGES: usize = 100;
@@ -118,6 +118,46 @@ impl Chain {
         } else {
             &self.changes[known.unwrap_or(0)..]
         }
+    }
+
+    /// The chain of someone who was just let in. They trust whoever did it for `current`.
+    pub(crate) fn join(group: GroupId, current: Snapshot) -> Result<Self> {
+        let state = &current.state;
+        let owners = state.members.iter().filter(|m| m.role == Role::Owner);
+        let names: std::collections::HashSet<_> =
+            state.members.iter().map(|m| &m.username).collect();
+        let is_valid = owners.count() == 1
+            && names.len() == state.members.len()
+            && names.len() <= MAX_MEMBERS
+            && !state.dissolved;
+        if !is_valid {
+            return Err(Error::InvalidGroupChange);
+        }
+        Ok(Self {
+            group,
+            base: current.clone(),
+            changes: Vec::new(),
+            current,
+        })
+    }
+
+    pub(crate) fn snapshot(&self) -> &Snapshot {
+        &self.current
+    }
+
+    pub fn member(&self, username: &Username) -> Option<&Member> {
+        find(&self.current.state, username)
+    }
+
+    /// Whether `hash` identifies the state of this moment or one before it.
+    pub(crate) fn knows(&self, hash: &Hash) -> bool {
+        *hash == self.current.hash || self.changes.iter().any(|c| c.change.previous == *hash)
+    }
+
+    /// Whether the last that is known about someone is that they are out.
+    pub(crate) fn was_removed(&self, username: &Username) -> bool {
+        let removed = |c: &SignedChange| c.change.action == Action::Remove(username.clone());
+        self.member(username).is_none() && self.changes.iter().any(removed)
     }
 
     /// Adds a change of this account and returns it, to send it to the others.
@@ -384,51 +424,6 @@ fn hash_state(group: &GroupId, state: &GroupState) -> Result<Hash> {
     let state = postcard::to_allocvec(state).map_err(|_| Error::Encryption)?;
     let bytes = signing::encode(signing::GROUP_STATE, &[group, &state])?;
     Ok(Sha256::digest(bytes).into())
-}
-
-impl Profile {
-    pub fn create_group(&mut self, name: GroupName) -> Result<GroupId> {
-        let group = random()?;
-        let chain = Chain::create(group, name, &self.username, &self.keys)?;
-        self.store
-            .transaction(|records| records.insert_group(&chain))?;
-        Ok(group)
-    }
-
-    pub fn groups(&mut self) -> Result<Vec<Chain>> {
-        let groups = self.store.transaction(|records| records.groups())?;
-        Ok(groups.into_iter().map(|(_, chain)| chain).collect())
-    }
-
-    /// Changes a group and returns the change, to send it to the other members.
-    pub fn change_group(&mut self, group: &GroupId, action: Action) -> Result<SignedChange> {
-        let server = self.server().clone();
-        let author = self.username.clone();
-        self.store.transaction(|records| {
-            let (id, mut chain) = records.group(group)?;
-            let account = records.account()?.account;
-            let change = chain.propose(&account, &server, &author, action)?;
-            records.save_group(id, &chain)?;
-            Ok(change)
-        })
-    }
-
-    /// See [`Chain::receive`].
-    pub fn receive_group_changes(
-        &mut self,
-        group: &GroupId,
-        changes: &[SignedChange],
-    ) -> Result<Outcome> {
-        let server = self.server().clone();
-        self.store.transaction(|records| {
-            let (id, mut chain) = records.group(group)?;
-            let outcome = chain.receive(&server, changes)?;
-            if matches!(outcome, Outcome::Extended | Outcome::Replaced(_)) {
-                records.save_group(id, &chain)?;
-            }
-            Ok(outcome)
-        })
-    }
 }
 
 #[cfg(test)]

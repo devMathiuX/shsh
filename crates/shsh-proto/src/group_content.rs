@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::{
+    SignedKey,
     content::{ContentError, MAX_TEXT_LEN, MessageId, PADDED_SIZES, Text},
     group::{GroupId, Hash, SignedChange},
     mailbox::{InvalidLetter, LETTER_SIZES, Secret},
@@ -14,6 +15,8 @@ use crate::{
 pub const GROUP_CONTENT_VERSION: u8 = 1;
 /// How many changes fit in one message. The rest go in the next ones.
 pub const MAX_CHANGES_PER_MESSAGE: usize = 16;
+/// How many one-time keys fit in one message. The rest go in the next ones.
+pub const MAX_NEWCOMER_KEYS: usize = 50;
 /// The size of an exported Megolm key.
 pub const MEGOLM_KEY_LEN: usize = 1 + 4 + 128 + 32 + 64;
 
@@ -38,6 +41,13 @@ pub enum GroupBody {
     },
     /// Consecutive changes of the group.
     Changes(Vec<SignedChange>),
+    /// How to reach someone who was just added.
+    Newcomer {
+        username: Username,
+        reader: [u8; 32],
+        /// A one-time key for each of these members to start their session with.
+        keys: Vec<(Username, SignedKey)>,
+    },
     // From here on, for one person only.
     /// What is needed to read what the sender writes from now on.
     Key(SharedKey),
@@ -58,7 +68,10 @@ pub enum GroupBody {
 impl GroupBody {
     /// Whether it may only travel through the Olm session with its recipient.
     pub fn is_direct(&self) -> bool {
-        !matches!(self, Self::Text { .. } | Self::Changes(_))
+        !matches!(
+            self,
+            Self::Text { .. } | Self::Changes(_) | Self::Newcomer { .. }
+        )
     }
 }
 
@@ -108,6 +121,7 @@ impl GroupEnvelope {
         let within_limits = match &self.body {
             GroupBody::Text { text, .. } => text.as_str().len() <= MAX_TEXT_LEN,
             GroupBody::Changes(changes) => changes.len() <= MAX_CHANGES_PER_MESSAGE,
+            GroupBody::Newcomer { keys, .. } => keys.len() <= MAX_NEWCOMER_KEYS,
             GroupBody::Key(key) => key.0.len() == MEGOLM_KEY_LEN,
             _ => true,
         };
@@ -197,10 +211,25 @@ mod tests {
         }
     }
 
-    fn bodies() -> [GroupBody; 6] {
+    fn newcomer(keys: usize) -> GroupBody {
+        let name: Username = "a".repeat(20).parse().unwrap();
+        let key = SignedKey {
+            kind: crate::KeyKind::OneTime,
+            key: [255; 32],
+            signature: Signature([255; 64]),
+        };
+        GroupBody::Newcomer {
+            username: name.clone(),
+            reader: [255; 32],
+            keys: vec![(name, key); keys],
+        }
+    }
+
+    fn bodies() -> [GroupBody; 7] {
         [
             text("hola"),
             GroupBody::Changes(vec![change(Action::Dissolve)]),
+            newcomer(1),
             GroupBody::Key(SharedKey(vec![211; MEGOLM_KEY_LEN])),
             GroupBody::NeedKey,
             GroupBody::NeedChanges { after: [9; 32] },
@@ -250,6 +279,10 @@ mod tests {
                 .encode()
                 .is_err()
         );
+
+        let keys = |count| envelope(newcomer(count)).encode();
+        assert!(keys(MAX_NEWCOMER_KEYS).is_ok());
+        assert!(keys(MAX_NEWCOMER_KEYS + 1).is_err());
 
         let largest = change(Action::Add {
             username: "b".repeat(20).parse().unwrap(),

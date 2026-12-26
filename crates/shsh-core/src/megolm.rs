@@ -5,8 +5,8 @@
 
 use serde::{Deserialize, Serialize};
 use vodozemac::megolm::{
-    GroupSession, GroupSessionPickle, InboundGroupSession, InboundGroupSessionPickle,
-    MegolmMessage, SessionConfig, SessionKey,
+    DecryptionError, GroupSession, GroupSessionPickle, InboundGroupSession,
+    InboundGroupSessionPickle, MegolmMessage, SessionConfig, SessionKey,
 };
 use zeroize::Zeroizing;
 
@@ -153,26 +153,40 @@ impl TheirKey {
         self.session.session_id()
     }
 
-    /// Returns `None` if it was not encrypted with this key, or was already read.
-    ///
     /// Store the key again together with what was read. It forgets what is needed to read
     /// the same again, unless an earlier message is still missing.
-    pub fn decrypt(&mut self, ciphertext: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
-        let message = MegolmMessage::from_bytes(ciphertext).ok()?;
+    pub fn decrypt(&mut self, ciphertext: &[u8]) -> Decrypted {
+        let Ok(message) = MegolmMessage::from_bytes(ciphertext) else {
+            return Decrypted::Never;
+        };
         let index = message.message_index();
-        if index >= MAX_MESSAGES || self.used & (1 << index) != 0 {
-            return None;
+        // Going forward to a later message is slow, and nobody writes one.
+        if index >= MAX_MESSAGES {
+            return Decrypted::Never;
         }
-        let read = self.session.decrypt(&message).ok()?;
-        let plaintext = Zeroizing::new(read.plaintext);
+        let plaintext = match self.session.decrypt(&message) {
+            Ok(read) => Zeroizing::new(read.plaintext),
+            Err(DecryptionError::Signature(_)) => return Decrypted::OtherKey,
+            Err(_) => return Decrypted::Never,
+        };
+        if self.used & (1 << index) != 0 {
+            return Decrypted::Never;
+        }
         self.used |= 1 << index;
         let first = self.session.first_known_index();
         let next = first + (self.used >> first).trailing_ones();
         if next > first {
             self.session.advance_to(next);
         }
-        Some(plaintext)
+        Decrypted::Yes(plaintext)
     }
+}
+
+pub(crate) enum Decrypted {
+    Yes(Zeroizing<Vec<u8>>),
+    /// It was read before, is older than the key or was altered.
+    Never,
+    OtherKey,
 }
 
 #[cfg(test)]
@@ -180,7 +194,10 @@ mod tests {
     use super::*;
 
     fn read(key: &mut TheirKey, ciphertext: &[u8]) -> Option<Vec<u8>> {
-        key.decrypt(ciphertext).map(|plaintext| plaintext.to_vec())
+        match key.decrypt(ciphertext) {
+            Decrypted::Yes(plaintext) => Some(plaintext.to_vec()),
+            Decrypted::Never | Decrypted::OtherKey => None,
+        }
     }
 
     /// The same as storing it and opening the application again.
@@ -236,7 +253,8 @@ mod tests {
     fn a_key_does_not_read_what_another_wrote_or_what_was_altered() {
         let (mut mine, mut other) = (OwnKey::new(0), OwnKey::new(0));
         let mut theirs = TheirKey::accept(&mine.share()).unwrap();
-        assert_eq!(read(&mut theirs, &other.encrypt(b"a").unwrap()), None);
+        let result = theirs.decrypt(&other.encrypt(b"a").unwrap());
+        assert!(matches!(result, Decrypted::OtherKey));
 
         let message = mine.encrypt(b"a").unwrap();
         for position in 0..message.len() {

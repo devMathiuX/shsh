@@ -7,10 +7,10 @@ pub mod display;
 pub mod engine;
 mod error;
 pub mod group;
+pub mod group_chat;
 pub mod group_mailbox;
 pub mod identity;
 pub mod mailbox;
-#[allow(dead_code)] // Used by the next commits.
 mod megolm;
 pub mod passphrase;
 pub mod privacy;

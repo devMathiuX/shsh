@@ -25,7 +25,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     Error, Result,
-    group::Chain,
+    group_chat::GroupRecord,
     mailbox::OwnMailbox,
     privacy::{Order, Shared},
     session::StoredSession,
@@ -88,9 +88,24 @@ CREATE TABLE outbox (
 const UPDATES: [&str; 1] = ["
 CREATE TABLE groups (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_key BLOB NOT NULL,
     sealed BLOB NOT NULL
 ) STRICT;
+CREATE TABLE group_items (
+    position INTEGER PRIMARY KEY AUTOINCREMENT,
+    group_id INTEGER NOT NULL REFERENCES groups (id),
+    kind INTEGER NOT NULL,
+    item_id BLOB NOT NULL,
+    sealed BLOB NOT NULL,
+    UNIQUE (group_id, kind, item_id)
+) STRICT;
 "];
+
+/// Something that belongs to a group, sealed with the key of its chat.
+pub trait Item: Serialize + DeserializeOwned {
+    /// Stored in the clear, so it cannot change once a version was published.
+    const KIND: i64;
+}
 
 pub struct AccountRecord {
     pub server: ServerName,
@@ -284,7 +299,7 @@ impl Store {
     pub fn destroy_keys(&mut self) -> Result<()> {
         self.transaction(|records| {
             records.connection.execute_batch(
-                "DELETE FROM vault; UPDATE contacts SET chat_key = x''; DELETE FROM account; DELETE FROM groups;",
+                "DELETE FROM vault; UPDATE contacts SET chat_key = x''; DELETE FROM account; DELETE FROM group_items; DELETE FROM groups;",
             )?;
             Ok(())
         })
@@ -617,40 +632,117 @@ impl Records<'_> {
             .transpose()
     }
 
-    pub fn groups(&self) -> Result<Vec<(i64, Chain)>> {
+    pub fn groups(&self) -> Result<Vec<(i64, GroupRecord)>> {
         let mut statement = self
             .connection
             .prepare("SELECT id, sealed FROM groups ORDER BY id")?;
         let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
         rows.map(|row| {
             let (id, sealed): (i64, Vec<u8>) = row?;
-            let group = open_record(self.master, &id_context("group", id)?, &sealed)?;
+            let group = open_json(self.master, &id_context("group", id)?, &sealed)?;
             Ok((id, group))
         })
         .collect()
     }
 
-    pub fn group(&self, group: &GroupId) -> Result<(i64, Chain)> {
+    pub fn group(&self, group: &GroupId) -> Result<(i64, GroupRecord)> {
         self.groups()?
             .into_iter()
-            .find(|(_, chain)| chain.group() == group)
+            .find(|(_, record)| record.chain.group() == group)
             .ok_or(Error::UnknownGroup)
     }
 
-    pub fn insert_group(&self, group: &Chain) -> Result<()> {
+    pub fn insert_group(&self, group: &GroupRecord) -> Result<i64> {
         // The identifier is part of the associated data, so it has to exist first.
-        self.connection
-            .execute("INSERT INTO groups (sealed) VALUES (x'')", [])?;
-        self.save_group(self.connection.last_insert_rowid(), group)
+        self.connection.execute(
+            "INSERT INTO groups (chat_key, sealed) VALUES (x'', x'')",
+            [],
+        )?;
+        let id = self.connection.last_insert_rowid();
+        let context = id_context("group-key", id)?;
+        let chat_key = self.master.wrap(&context, &SealKey::generate()?)?;
+        self.connection.execute(
+            "UPDATE groups SET chat_key = ?2 WHERE id = ?1",
+            params![id, chat_key],
+        )?;
+        self.save_group(id, group)?;
+        Ok(id)
     }
 
-    pub fn save_group(&self, id: i64, group: &Chain) -> Result<()> {
-        let sealed = seal_record(self.master, &id_context("group", id)?, group)?;
+    pub fn save_group(&self, id: i64, group: &GroupRecord) -> Result<()> {
+        let sealed = seal_json(self.master, &id_context("group", id)?, group)?;
         self.connection.execute(
             "UPDATE groups SET sealed = ?2 WHERE id = ?1",
             params![id, sealed],
         )?;
         Ok(())
+    }
+
+    /// Everything of a kind in a group, in the order in which it was inserted.
+    pub fn items<T: Item>(&self, group: i64) -> Result<Vec<([u8; 16], T)>> {
+        let mut statement = self.connection.prepare(
+            "SELECT item_id, sealed FROM group_items WHERE group_id = ?1 AND kind = ?2 ORDER BY position",
+        )?;
+        let rows = statement
+            .query_map(params![group, T::KIND], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<([u8; 16], Vec<u8>)>>>()?;
+        let key = self.group_key(group)?;
+        rows.into_iter()
+            .map(|(id, sealed)| {
+                let item = open_json(&key, &item_context::<T>(group, &id)?, &sealed)?;
+                Ok((id, item))
+            })
+            .collect()
+    }
+
+    pub fn item<T: Item>(&self, group: i64, id: &[u8; 16]) -> Result<Option<T>> {
+        let sealed: Option<Vec<u8>> = self
+            .connection
+            .query_row(
+                "SELECT sealed FROM group_items WHERE group_id = ?1 AND kind = ?2 AND item_id = ?3",
+                params![group, T::KIND, id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        sealed
+            .map(|sealed| {
+                let context = item_context::<T>(group, id)?;
+                open_json(&self.group_key(group)?, &context, &sealed)
+            })
+            .transpose()
+    }
+
+    /// Inserts it, or replaces the one with the same identifier without moving it.
+    pub fn save_item<T: Item>(&self, group: i64, id: &[u8; 16], item: &T) -> Result<()> {
+        let context = item_context::<T>(group, id)?;
+        let sealed = seal_json(&self.group_key(group)?, &context, item)?;
+        self.connection.execute(
+            "INSERT INTO group_items (group_id, kind, item_id, sealed) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (group_id, kind, item_id) DO UPDATE SET sealed = ?4",
+            params![group, T::KIND, id, sealed],
+        )?;
+        Ok(())
+    }
+
+    /// Returns whether it was there.
+    pub fn delete_item<T: Item>(&self, group: i64, id: &[u8; 16]) -> Result<bool> {
+        let deleted = self.connection.execute(
+            "DELETE FROM group_items WHERE group_id = ?1 AND kind = ?2 AND item_id = ?3",
+            params![group, T::KIND, id],
+        )?;
+        Ok(deleted == 1)
+    }
+
+    fn group_key(&self, group: i64) -> Result<SealKey> {
+        let wrapped: Vec<u8> = self.connection.query_row(
+            "SELECT chat_key FROM groups WHERE id = ?1",
+            [group],
+            |row| row.get(0),
+        )?;
+        self.master
+            .unwrap_key(&id_context("group-key", group)?, &wrapped)
     }
 
     fn chat_key(&self, contact_id: i64) -> Result<SealKey> {
@@ -740,6 +832,23 @@ fn session_context(contact_id: i64, id: i64) -> Result<Vec<u8>> {
 
 fn message_context(contact_id: i64, id: &MessageId) -> Result<Vec<u8>> {
     context("message", &[&contact_id.to_be_bytes(), id])
+}
+
+fn item_context<T: Item>(group: i64, id: &[u8; 16]) -> Result<Vec<u8>> {
+    context(
+        "group-item",
+        &[&group.to_be_bytes(), &T::KIND.to_be_bytes(), id],
+    )
+}
+
+/// For records with Olm or Megolm states, which need a self-describing format.
+fn seal_json(key: &SealKey, context: &[u8], value: &impl Serialize) -> Result<Vec<u8>> {
+    let bytes = Zeroizing::new(serde_json::to_vec(value).map_err(|_| Error::Encryption)?);
+    key.seal(context, &bytes)
+}
+
+fn open_json<T: DeserializeOwned>(key: &SealKey, context: &[u8], sealed: &[u8]) -> Result<T> {
+    serde_json::from_slice(&key.open(context, sealed)?).map_err(|_| Error::CorruptDatabase)
 }
 
 fn seal_record(key: &SealKey, context: &[u8], value: &impl Serialize) -> Result<Vec<u8>> {

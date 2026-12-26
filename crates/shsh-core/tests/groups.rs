@@ -2,9 +2,9 @@
 
 mod common;
 
-use common::{Person, ana_and_beto, password};
+use common::{NOW, Person, ana_and_beto, password};
 use rusqlite::Connection;
-use shsh_core::{Error, group::Outcome, profile::Profile};
+use shsh_core::{Error, profile::Profile};
 use shsh_proto::group::{Action, GroupName, Role};
 
 fn name(value: &str) -> GroupName {
@@ -15,20 +15,18 @@ fn name(value: &str) -> GroupName {
 fn a_group_survives_closing_and_reopening() {
     let mut ana = Person::new("ana");
     let group = ana.profile().create_group(name("viaje")).unwrap();
-    let first = ana
-        .profile()
-        .change_group(&group, Action::Rename(name("sur")))
+    ana.profile()
+        .change_group(&group, Action::Rename(name("sur")), NOW)
         .unwrap();
     ana.reopen();
 
     let groups = ana.profile().groups().unwrap();
     assert_eq!(groups.len(), 1);
-    let state = groups[0].state();
-    assert_eq!((state.name.as_str(), groups[0].revision()), ("sur", 1));
+    let chain = &groups[0].chain;
+    let state = chain.state();
+    assert_eq!((state.name.as_str(), chain.revision()), ("sur", 1));
     assert_eq!(state.members[0].role, Role::Owner);
-    let again = ana.profile().receive_group_changes(&group, &[first]);
-    assert_eq!(again.unwrap(), Outcome::Known);
-    let unknown = ana.profile().change_group(&[0; 16], Action::Dissolve);
+    let unknown = ana.profile().change_group(&[0; 16], Action::Dissolve, NOW);
     assert!(matches!(unknown, Err(Error::UnknownGroup)));
 }
 
@@ -52,7 +50,7 @@ fn a_database_of_the_first_version_is_updated_and_keeps_everything() {
     beto.close();
     // Version 4 has everything that this version has, except for the groups.
     let old = Connection::open(beto.path()).unwrap();
-    old.execute_batch("DROP TABLE groups; PRAGMA user_version = 4;")
+    old.execute_batch("DROP TABLE group_items; DROP TABLE groups; PRAGMA user_version = 4;")
         .unwrap();
     drop(old);
 

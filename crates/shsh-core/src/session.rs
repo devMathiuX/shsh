@@ -57,24 +57,49 @@ impl StoredSession {
     }
 
     pub fn to_bytes(&self) -> Result<Zeroizing<Vec<u8>>> {
-        let record = Record {
-            pickle: self.session.pickle(),
-            created: self.created,
-            last_received: self.last_received,
-        };
         // Olm states need a self-describing format, which `postcard` is not.
-        serde_json::to_vec(&record)
+        serde_json::to_vec(self)
             .map(Zeroizing::new)
             .map_err(|_| Error::Encryption)
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        let record: Record = serde_json::from_slice(bytes).map_err(|_| Error::CorruptDatabase)?;
-        Ok(Self {
+        serde_json::from_slice(bytes).map_err(|_| Error::CorruptDatabase)
+    }
+
+    fn record(&self) -> Record {
+        Record {
+            pickle: self.session.pickle(),
+            created: self.created,
+            last_received: self.last_received,
+        }
+    }
+}
+
+impl Serialize for StoredSession {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        self.record().serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for StoredSession {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        Record::deserialize(deserializer).map(Self::from)
+    }
+}
+
+impl From<Record> for StoredSession {
+    fn from(record: Record) -> Self {
+        Self {
             session: Session::from_pickle(record.pickle),
             created: record.created,
             last_received: record.last_received,
-        })
+        }
     }
 }
 
