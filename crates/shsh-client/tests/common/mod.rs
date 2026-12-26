@@ -59,6 +59,18 @@ impl TestServer {
         connection.query_row(query, [], |row| row.get(0)).unwrap()
     }
 
+    /// Makes the server deny that an account existed, and returns how many it forgot.
+    pub fn forget_account(&self, username: &str) -> usize {
+        let path = self.folder.path().join("server.db");
+        let connection = rusqlite::Connection::open(path).unwrap();
+        connection
+            .pragma_update(None, "foreign_keys", true)
+            .unwrap();
+        connection
+            .execute("DELETE FROM accounts WHERE username = ?1", [username])
+            .unwrap()
+    }
+
     /// Everything that a table has, one value after another.
     pub fn dump(&self, table: &str) -> Vec<u8> {
         self.values(table).concat()

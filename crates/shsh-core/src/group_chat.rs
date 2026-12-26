@@ -69,7 +69,9 @@ pub(crate) struct GroupRecord {
     pub mailbox: GroupMailbox,
     own_key: Option<OwnKey>,
     /// Who does not have `own_key` yet, and from which message on they have to read.
-    owed_keys: Vec<(Username, SharedKey)>,
+    pub owed_keys: Vec<(Username, SharedKey)>,
+    /// When this account asked to leave, if it did.
+    pub left_at_ms: u64,
     /// Who has to be told how to use the mailbox now.
     pub owed_access: Vec<Username>,
     /// Where the record of each of the others is.
@@ -91,6 +93,7 @@ impl GroupRecord {
             mailbox,
             own_key: None,
             owed_keys: Vec::new(),
+            left_at_ms: 0,
             owed_access: Vec::new(),
             peers: Vec::new(),
             managers: Vec::new(),
@@ -227,6 +230,8 @@ pub struct Group {
     pub unread: u32,
     /// Who wrote each of the letters that cannot be read yet.
     pub waiting_for: Vec<Username>,
+    /// Whether there are others whose author is not known.
+    pub has_sealed: bool,
 }
 
 /// Something that happened in a group because of what arrived.
@@ -281,13 +286,16 @@ impl Profile {
             let groups = records.groups()?.into_iter();
             groups
                 .map(|(id, record)| {
-                    let held = records.items::<Held>(id)?.into_iter();
+                    let held = records.items::<Held>(id)?;
+                    let waiting_for: Vec<_> = held
+                        .iter()
+                        .filter_map(|(_, held)| held.author().cloned())
+                        .collect();
                     Ok(Group {
                         chain: record.chain,
                         unread: record.unread,
-                        waiting_for: held
-                            .filter_map(|(_, held)| held.author().cloned())
-                            .collect(),
+                        has_sealed: held.len() > waiting_for.len(),
+                        waiting_for,
                     })
                 })
                 .collect()

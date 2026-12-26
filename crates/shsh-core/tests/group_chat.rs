@@ -125,7 +125,8 @@ impl World {
                 self.ask(from, GroupAccess::Update);
                 self.write(from);
             }
-            if needs.state == MailboxState::Leaving {
+            let needs = &self.people[from].profile().group_needs(now).unwrap()[0];
+            if needs.leave {
                 self.ask(from, GroupAccess::Leave);
             }
         }
@@ -199,7 +200,9 @@ impl World {
             GroupAccess::Create => profile.mark_group_created(&group).unwrap(),
             GroupAccess::Update if is_valid => profile.mark_group_updated(&group, now).unwrap(),
             GroupAccess::Update => profile.note_update_refused(&group).unwrap(),
-            GroupAccess::Leave => profile.mark_group_closed(&group).unwrap(),
+            GroupAccess::Leave => {
+                profile.mark_group_closed(&group).unwrap();
+            }
             GroupAccess::Open => {}
         }
         is_valid

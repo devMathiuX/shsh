@@ -737,6 +737,18 @@ impl Records<'_> {
             .collect()
     }
 
+    pub fn has_items<T: Item>(&self, group: i64) -> Result<bool> {
+        let found = self
+            .connection
+            .query_row(
+                "SELECT 1 FROM group_items WHERE group_id = ?1 AND kind = ?2 LIMIT 1",
+                params![group, T::KIND],
+                |_| Ok(()),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+
     pub fn item<T: Item>(&self, group: i64, id: &[u8; 16]) -> Result<Option<T>> {
         let sealed: Option<Vec<u8>> = self
             .connection

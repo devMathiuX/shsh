@@ -73,9 +73,11 @@ pub struct GroupNeeds {
     pub write: bool,
     /// Whether the readers and the permit have to be replaced.
     pub update: bool,
+    /// Whether the others could already be told that this account is leaving.
+    pub leave: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum GroupAccess {
     Create,
     Open,
@@ -105,9 +107,10 @@ impl Profile {
                 .map(|(id, group)| {
                     let state = group.mailbox.state;
                     let is_open = matches!(state, MailboxState::Open | MailboxState::Leaving);
-                    let has_letters = !records.items::<Outbox>(id)?.is_empty();
+                    let has_letters = records.has_items::<Outbox>(id)?;
                     let mut knows_readers = true;
-                    for (_, peer) in &group.peers {
+                    let peers = group.peers.iter().filter(|_| group.rotation.is_some());
+                    for (_, peer) in peers {
                         let peer: Option<Peer> = records.item(id, peer)?;
                         knows_readers &= peer.is_some_and(|peer| peer.reader.is_some());
                     }
@@ -116,12 +119,17 @@ impl Profile {
                         // Whoever is not in the list loses the access.
                         knows_readers && (waited || !has_letters)
                     });
+                    // The key to read the farewell may have to wait for the first letter of
+                    // someone, if this account has just entered.
+                    let waited = now_ms.saturating_sub(group.left_at_ms) >= FAREWELL_MS;
+                    let leave = !has_letters && (waited || group.owed_keys.is_empty());
                     Ok(GroupNeeds {
                         group: *group.chain.group(),
                         mailbox: group.mailbox.id,
                         state,
                         write: is_open && (has_letters || !group.new_readers.is_empty()),
                         update: is_open && update,
+                        leave: state == MailboxState::Leaving && leave,
                     })
                 })
                 .collect()
@@ -214,8 +222,14 @@ impl Profile {
     }
 
     /// Call it when the server says that this account is not a reader, or confirms it.
-    pub fn mark_group_closed(&mut self, group: &GroupId) -> Result<()> {
-        self.in_group(group, 0, |work| work.close())
+    ///
+    /// Returns whether this account still expected to be in.
+    pub fn mark_group_closed(&mut self, group: &GroupId) -> Result<bool> {
+        self.in_group(group, 0, |work| {
+            let was_in = work.group.mailbox.state == MailboxState::Open;
+            work.close()?;
+            Ok(was_in)
+        })
     }
 
     /// Call it when the server confirms the new readers and permit.
@@ -251,6 +265,11 @@ impl Profile {
         Ok(letters.next().map(GroupWrite::Letter))
     }
 
+    /// Whether a group is still entered with `permit`, as far as this account knows.
+    pub fn is_group_permit(&mut self, group: &GroupId, permit: &Secret) -> Result<bool> {
+        self.in_group(group, 0, |work| Ok(work.group.mailbox.permit == *permit))
+    }
+
     /// Gives up on a letter whose reader is no longer in the group.
     pub fn drop_group_letter(&mut self, group: &GroupId, id: &MessageId) -> Result<()> {
         self.in_group(group, 0, |work| {
@@ -263,6 +282,7 @@ impl Profile {
         self.in_group(group, now_ms, |work| {
             work.change(Action::Remove(work.me.0.clone()))?;
             work.group.mailbox.state = MailboxState::Leaving;
+            work.group.left_at_ms = now_ms;
             Ok(())
         })
     }

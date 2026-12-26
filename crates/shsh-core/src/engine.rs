@@ -7,12 +7,15 @@
 //! connection has a single [`Goal`], and why the ones that are needed after opening the
 //! application do not start all at once.
 
+mod groups;
+
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use shsh_proto::{
     SignedIdentity, SignedKey, SignedSealingKey,
     content::{Body, MessageId, Text},
-    mailbox::{Letter, MailboxId},
+    group::GroupId,
+    mailbox::{Letter, MailboxId, Secret},
     names::Username,
     transport::{
         ClientFrame, ClientMessage, ErrorCode, LOW_KEYS, MAX_ACKS, MAX_PUBLISHED_KEYS,
@@ -23,6 +26,8 @@ use shsh_proto::{
 use crate::{
     Error, Result,
     contacts::Status,
+    group_access::GroupAccess,
+    group_chat::GroupNews,
     identity::{Purpose, VerifiedIdentity},
     mailbox::{MailboxState, OwnMailbox},
     privacy::Deleted,
@@ -100,6 +105,16 @@ pub enum Event {
     Trouble(ErrorCode),
     ContactsChanged,
     MessagesChanged(Username),
+    /// The groups, their members or the invitations are not the same as before.
+    GroupsChanged,
+    GroupMessagesChanged(GroupId),
+    /// Something happened in a group that a person should know.
+    Group(GroupId, GroupNews),
+    /// The server deleted letters of a group before this account collected them.
+    GroupMissed(GroupId),
+    /// A contact invites this account to a group.
+    Invited(Username),
+    InvitationDeclined(Username),
     /// The server deleted this account. Only the local files are left.
     AccountRemoved,
     Notice(Notice),
@@ -154,6 +169,10 @@ enum Goal {
     Writer(Username),
     /// Asking about an account, and leaving a request for it, without saying who asks.
     Lookup(Username),
+    /// Reading the mailbox of a group, or one step of managing it.
+    Group(GroupId, GroupAccess),
+    /// Writing to the mailbox of a group. The server must not relate it to a reader.
+    GroupWriter(GroupId),
 }
 
 /// A goal that needs a connection now or later.
@@ -181,6 +200,9 @@ enum Waiting {
     /// The challenge to sign before deleting the account.
     LeaveChallenge,
     Leave,
+    Group(GroupAccess),
+    GroupReader([u8; 32], Secret),
+    GroupLetter([u8; 16], Secret),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -188,6 +210,8 @@ enum Claim {
     Request,
     /// To replace a session that failed.
     Reset,
+    /// To give the key of this account to someone who shares a group and is not connected.
+    Member,
 }
 
 struct Connection {
@@ -211,13 +235,15 @@ struct Connection {
 #[derive(Default)]
 struct Lookup {
     claim: Option<Claim>,
+    /// Whether their identity has to be compared with the one that a group has.
+    check: bool,
     /// Deliveries that wait for the identity of their sender, in order.
     waiting: Vec<(LinkId, u64, Incoming)>,
 }
 
 impl Lookup {
     fn is_needed(&self) -> bool {
-        self.claim.is_some() || !self.waiting.is_empty()
+        self.claim.is_some() || self.check || !self.waiting.is_empty()
     }
 }
 
@@ -238,6 +264,10 @@ pub struct Engine {
     events: VecDeque<Event>,
     /// When it makes sense to write again to a contact.
     held_until_ms: HashMap<Username, u64>,
+    /// When it makes sense to write again to a group.
+    held_groups: HashMap<GroupId, groups::Hold>,
+    /// When to look again at what waits in the groups.
+    check_groups_at_ms: u64,
     /// When something last arrived, or a connection to read started.
     last_delivery_ms: u64,
     /// How many of the steps before deleting the account do not have to be waited for.
@@ -263,6 +293,8 @@ impl Engine {
             actions: VecDeque::new(),
             events: VecDeque::new(),
             held_until_ms: HashMap::new(),
+            held_groups: HashMap::new(),
+            check_groups_at_ms: 0,
             last_delivery_ms: 0,
             skipped: 0,
         }
@@ -296,6 +328,7 @@ impl Engine {
         plans
             .map(|plan| plan.open_at_ms)
             .chain(self.held_until_ms.values().copied())
+            .chain(self.held_groups.values().map(|hold| hold.until_ms))
             .min()
             .filter(|_| !self.stopped)
     }
@@ -303,6 +336,8 @@ impl Engine {
     /// Call it to start, and then every second or so.
     pub fn tick(&mut self, now_ms: u64) -> Result<()> {
         self.held_until_ms.retain(|_, until| *until > now_ms);
+        self.held_groups.retain(|_, hold| hold.until_ms > now_ms);
+        self.check_groups(now_ms)?;
         self.delete_expired(now_ms)?;
         self.advance(now_ms)
     }
@@ -315,7 +350,10 @@ impl Engine {
         self.request(link, hello, Waiting::Hello);
         // These have nothing to sign, so there is no need to wait for the challenge.
         if let Some(connection) = self.links.get_mut(&link)
-            && matches!(connection.goal, Goal::Writer(_) | Goal::Lookup(_))
+            && matches!(
+                connection.goal,
+                Goal::Writer(_) | Goal::Lookup(_) | Goal::GroupWriter(_)
+            )
         {
             connection.ready = true;
             connection.last_use_ms = now_ms;
@@ -523,7 +561,8 @@ impl Engine {
         for (link, goal) in idle {
             match goal {
                 Goal::Account => self.use_account(link, now_ms)?,
-                Goal::Mailbox(_) => {}
+                Goal::Mailbox(_) | Goal::Group(..) => {}
+                Goal::GroupWriter(group) => self.write_group(link, &group, now_ms)?,
                 Goal::Writer(contact) => self.write(link, &contact, now_ms)?,
                 Goal::Lookup(username) => self.look_up(link, &username, now_ms)?,
             }
@@ -560,13 +599,15 @@ impl Engine {
                     goals.insert(goal);
                 }
             }
+            goals.extend(self.group_goals(now_ms)?);
             for (username, _) in self.lookups.iter().filter(|(_, l)| l.is_needed()) {
                 goals.insert(Goal::Lookup(username.clone()));
             }
         }
         for connection in self.links.values() {
             let used = now_ms.saturating_sub(connection.last_use_ms) < WRITER_LIFE_MS;
-            if matches!(connection.goal, Goal::Writer(_)) && (connection.busy || used) {
+            let writes = matches!(connection.goal, Goal::Writer(_) | Goal::GroupWriter(_));
+            if writes && (connection.busy || used) {
                 goals.insert(connection.goal.clone());
             }
         }
@@ -690,7 +731,10 @@ impl Engine {
         if let Goal::Lookup(username) = connection.goal
             && self.profile.contact(&username).is_err()
             && let Some(lookup) = self.lookups.get_mut(&username)
-            && lookup.claim.take().is_some()
+            && lookup
+                .claim
+                .take_if(|claim| *claim == Claim::Request)
+                .is_some()
         {
             self.notify(Notice::RequestNotSent(username));
         }
@@ -744,7 +788,7 @@ impl Engine {
     /// Whether nothing is left to read in any mailbox.
     fn is_quiet(&self, now_ms: u64) -> bool {
         let is_reading = |(goal, plan): (&Goal, &Plan)| match goal {
-            Goal::Mailbox(_) => plan
+            Goal::Mailbox(_) | Goal::Group(_, GroupAccess::Open) => plan
                 .link
                 .and_then(|link| self.links.get(&link))
                 .is_some_and(|connection| connection.ready),
@@ -846,7 +890,7 @@ impl Engine {
     fn look_up(&mut self, link: LinkId, username: &Username, now_ms: u64) -> Result<()> {
         let lookup = self.lookups.get(username);
         let claim = lookup.and_then(|lookup| lookup.claim);
-        let is_awaited = lookup.is_some_and(|lookup| !lookup.waiting.is_empty());
+        let is_awaited = lookup.is_some_and(|lookup| lookup.check || !lookup.waiting.is_empty());
         let request = self.next_message(username, true)?;
         let sealing_key = self.links.get(&link).and_then(|c| c.sealing_key);
 
@@ -949,7 +993,18 @@ impl Engine {
                     Goal::Mailbox(id) => {
                         self.open_letter((link, queue_id), &id, delivery_id, &sealed, now_ms)?;
                     }
-                    Goal::Writer(_) | Goal::Lookup(_) => return Err(Fault::Protocol),
+                    Goal::Group(group, GroupAccess::Open) => {
+                        self.open_group_letter(
+                            (link, queue_id),
+                            &group,
+                            delivery_id,
+                            &sealed,
+                            now_ms,
+                        )?;
+                    }
+                    Goal::Writer(_) | Goal::Lookup(_) | Goal::Group(..) | Goal::GroupWriter(_) => {
+                        return Err(Fault::Protocol);
+                    }
                 }
             }
             (None, ServerMessage::KeysLow { one_time_keys })
@@ -1042,6 +1097,7 @@ impl Engine {
                     self.report_invalid(&username);
                 }
                 self.finish_lookup(&username, identity.as_ref(), now_ms)?;
+                self.note_member(&username, identity.as_ref(), None, now_ms)?;
                 self.note_sealing_key(link, &username, identity.as_ref(), &sealing, now_ms)?;
             }
             (Waiting::Delivery(delivery_id), ServerMessage::Accepted) => {
@@ -1062,6 +1118,10 @@ impl Engine {
                 };
                 self.start(link, message, Waiting::Leave);
             }
+            (
+                waiting @ (Waiting::Group(_) | Waiting::GroupReader(..) | Waiting::GroupLetter(..)),
+                message,
+            ) => self.handle_group_answer(link, &goal, waiting, message, now_ms)?,
             (Waiting::Leave, ServerMessage::AccountRemoved) => {
                 self.events.push_back(Event::AccountRemoved);
                 self.stop();
@@ -1104,7 +1164,13 @@ impl Engine {
                     self.request(link, message, Waiting::Mailbox(mailbox.1.state));
                 }
             }
-            Goal::Writer(_) | Goal::Lookup(_) => self.is_ready(link, now_ms),
+            Goal::Group(group, access) => {
+                let message = self.profile.group_access(group, *access, challenge)?;
+                self.request(link, message, Waiting::Group(*access));
+            }
+            Goal::Writer(_) | Goal::Lookup(_) | Goal::GroupWriter(_) => {
+                self.is_ready(link, now_ms);
+            }
         }
         Ok(())
     }
@@ -1138,6 +1204,14 @@ impl Engine {
             self.events.push_back(Event::Refused(code));
             self.stop();
             return Ok(());
+        }
+        if let Goal::Group(group, _) | Goal::GroupWriter(group) = goal {
+            let refusal = groups::Refusal {
+                code,
+                until_ms,
+                least_ms: asked.unwrap_or(0),
+            };
+            return self.handle_group_refusal(link, goal, group, waiting, refusal, now_ms);
         }
         let is_missing = matches!(
             code,
@@ -1184,6 +1258,12 @@ impl Engine {
                     self.give_up(username, &message.delivery_id)?;
                 }
                 self.held_until_ms.insert(username.clone(), until_ms);
+                let lookup = self.lookups.get_mut(username);
+                let was_check = lookup.is_some_and(|lookup| std::mem::take(&mut lookup.check));
+                if was_check && code == ErrorCode::UnknownUser {
+                    // A member whose account is gone. Asking every minute would not help.
+                    self.refused_claims.insert(username.clone());
+                }
                 // Keeping these deliveries would hold back the ones that come after.
                 self.finish_lookup(username, None, now_ms)?;
             }
@@ -1214,16 +1294,19 @@ impl Engine {
         link: LinkId,
         username: &Username,
         claim: Claim,
-        (identity, key, sealing): (&SignedIdentity, &SignedKey, &SignedSealingKey),
+        (identity, signed_key, sealing): (&SignedIdentity, &SignedKey, &SignedSealingKey),
         now_ms: u64,
     ) -> Result<()> {
         let checked = self
             .check(username, identity)
-            .and_then(|identity| Some((identity.verify_key(key).ok()?, identity)));
+            .and_then(|identity| Some((identity.verify_key(signed_key).ok()?, identity)));
         let Some((key, identity)) = checked else {
             self.report_invalid(username);
             return Ok(());
         };
+        if claim == Claim::Member {
+            return self.note_member(username, Some(&identity), Some(signed_key), now_ms);
+        }
         let status = match self.profile.contact(username) {
             Ok(contact) => Some(contact.status),
             Err(Error::UnknownContact) => None,
@@ -1440,6 +1523,17 @@ impl Engine {
                     .push_back(Event::MessagesChanged(sender.clone()));
                 let sender = sender.clone();
                 match envelope.body {
+                    Body::GroupInvite { .. } => {
+                        self.events.push_back(Event::GroupsChanged);
+                        self.events.push_back(Event::Invited(sender));
+                    }
+                    Body::GroupDecline { .. } => {
+                        self.events.push_back(Event::GroupsChanged);
+                        self.events.push_back(Event::InvitationDeclined(sender));
+                    }
+                    Body::GroupAccept { .. } | Body::GroupWelcome { .. } => {
+                        self.events.push_back(Event::GroupsChanged);
+                    }
                     Body::DeleteMessage { .. } => self.notify(Notice::MessageDeleted(sender)),
                     Body::ClearChat { .. } => self.notify(Notice::ChatCleared(sender)),
                     Body::AccountDeleted { .. } => self.notify(Notice::AccountGone(sender)),
